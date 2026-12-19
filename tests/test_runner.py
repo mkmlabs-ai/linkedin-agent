@@ -51,9 +51,8 @@ def _no_real_claude(monkeypatch):
 
 def runner(paths, fake, **kw):
     kw.setdefault("notify_error", lambda cfg, title, details: False)
-    return SessionRunner(
-        paths, load_config(paths), run=fake, run_agent=fake.agent, sleep=lambda s: None, clock=lambda: NOW, **kw
-    )
+    kw.setdefault("run", fake)
+    return SessionRunner(paths, load_config(paths), run_agent=fake.agent, sleep=lambda s: None, clock=lambda: NOW, **kw)
 
 
 def test_stop_file_skips_everything(paths):
@@ -180,10 +179,7 @@ def test_browser_started_only_when_not_running(paths, running, opened, monkeypat
             return subprocess.CompletedProcess(cmd, 0 if running else 1)
         return original(cmd, **kw)
 
-    r = SessionRunner(
-        paths, load_config(paths), run=call, run_agent=fake.agent, sleep=lambda s: None, clock=lambda: NOW
-    )
-    r("morning", now=True)
+    runner(paths, fake, run=call)("morning", now=True)
     assert ("open" in fake.names()) is opened
 
 
@@ -233,3 +229,26 @@ def test_agent_gets_extended_path(tmp_path, monkeypatch):
     with (tmp_path / "log").open("w") as log:
         run_agent(["/bin/sh", "-c", f'echo "$PATH" > {out}'], cwd=tmp_path, stdout=log, timeout=5)
     assert "/.local/bin" in out.read_text()
+
+
+def test_default_notifier_cannot_reach_telegram_from_tests(paths, tmp_path, write_config):
+    """Regression: a runner built without notify_error sent real alerts on every pytest run."""
+    env_file = tmp_path / "secrets.env"
+    env_file.write_text("TELEGRAM_NOTIFY_BOT_TOKEN=tok\nTELEGRAM_NOTIFY_CHAT_ID=1\n")
+    write_config(notify={"telegram_on_error": True, "telegram_env_file": str(env_file)})
+    fake = FakeRun(paths)
+    r = SessionRunner(
+        paths, load_config(paths), run=fake, run_agent=fake.agent, sleep=lambda s: None, clock=lambda: NOW
+    )
+    with pytest.raises(AssertionError, match="real Telegram alert"):
+        r("morning", now=True)
+
+
+def test_alert_quotes_only_this_runs_log(paths):
+    paths.logs.mkdir(parents=True)
+    (paths.logs / "2026-10-30-morning.log").write_text("OLD RUN LINE\n")
+    alerts = []
+    fake = FakeRun(paths)
+    runner(paths, fake, notify_error=lambda c, t, d: alerts.append(d) or True)("morning", now=True)
+    assert "=== end exit=0" in alerts[0] and "OLD RUN LINE" not in alerts[0]
+    assert "OLD RUN LINE" not in (paths.reports / "2026-10-30-morning.txt").read_text()

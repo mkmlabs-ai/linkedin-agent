@@ -195,6 +195,42 @@ def test_telegram_notifier_reads_env_file_and_strips_dashes(tmp_path):
     assert "\u2013" not in captured[0][1]["text"]
 
 
+def test_telegram_alert_with_same_title_is_rate_limited(tmp_path):
+    env_file = tmp_path / "secrets.env"
+    env_file.write_text("TELEGRAM_NOTIFY_BOT_TOKEN=tok\nTELEGRAM_NOTIFY_CHAT_ID=1\n")
+    cfg = parse_config({"notify": {"telegram_env_file": str(env_file), "telegram_min_interval_minutes": 60}})
+    sent: list[str] = []
+    clock = [1000.0]
+
+    class Resp:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def urlopen(req, timeout=10.0):
+        sent.append(json.loads(req.data)["text"])
+        return Resp()
+
+    def send(title):
+        return send_telegram_error(cfg, title, "d", urlopen=urlopen, now=lambda: clock[0])
+
+    assert send("A") is True
+    assert send("A") is False  # repeat inside the window: suppressed
+    assert send("B") is True  # a different failure still gets through
+    clock[0] += 3601
+    assert send("A") is True
+    assert len(sent) == 3
+
+    off = parse_config({"notify": {"telegram_env_file": str(env_file), "telegram_min_interval_minutes": 0}})
+    assert send_telegram_error(off, "A", "d", urlopen=urlopen, now=lambda: clock[0]) is True
+    with pytest.raises(ConfigError, match="telegram_min_interval_minutes"):
+        parse_config({"notify": {"telegram_min_interval_minutes": -1}})
+
+
 def test_runner_alerts_telegram_on_failure_and_respects_weekend_and_skip(paths, write_config, monkeypatch):
     monkeypatch.setattr("linkedin_agent.runner.find_cli", lambda name: None)
     write_config(weekend_slots=["morning"], session_skip_probability=0.5)

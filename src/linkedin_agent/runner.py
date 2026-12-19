@@ -22,7 +22,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import IO
 
-from .notify import send_telegram_error
+from . import notify
 from .report import fallback_text, parse_notes, render_html
 from .settings import Config, Paths, find_cli, with_extra_bin_dirs
 from .state import Store, now_iso
@@ -138,11 +138,16 @@ def run_agent(cmd: list[str], *, cwd: Path, stdout: IO[str], timeout: float, gra
         _kill_group(proc, grace)
 
 
-def _tail(path: Path, lines: int = 25) -> str:
+def _tail(path: Path, lines: int = 25, offset: int = 0) -> str:
+    """Last ``lines`` lines of the log, read from byte ``offset`` on, so a
+    report or alert never quotes an earlier run that shares the day's log file."""
     try:
-        return "\n".join(path.read_text(encoding="utf-8", errors="replace").splitlines()[-lines:])
+        with path.open("rb") as fh:
+            fh.seek(offset)
+            text = fh.read().decode("utf-8", errors="replace")
     except FileNotFoundError:
         return ""
+    return "\n".join(text.splitlines()[-lines:])
 
 
 def _report_error_lines(report_text: str) -> list[str]:
@@ -160,12 +165,12 @@ class SessionRunner:
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], datetime] = datetime.now,
         rand: Callable[[], float] = random.random,
-        notify_error: Callable[[Config, str, str], bool] = send_telegram_error,
+        notify_error: Callable[[Config, str, str], bool] | None = None,
     ) -> None:
         self.paths, self.cfg = paths, cfg
         self._run, self._run_agent, self._sleep, self._clock = run, run_agent, sleep, clock
         self._rand = rand
-        self._notify_error = notify_error
+        self._notify_error = notify_error or notify.send_telegram_error
 
     def _log(self, fh: IO[str], msg: str) -> None:
         fh.write(f"{self._clock().isoformat(timespec='seconds')} {msg}\n")
@@ -219,6 +224,8 @@ class SessionRunner:
         self.paths.reports.mkdir(parents=True, exist_ok=True)
         report = self.paths.reports / f"{day}-{slot}.txt"
         html = report.with_suffix(".html")
+        log.flush()
+        log_start = logfile.stat().st_size
         self._ensure_browser(log)
 
         self._log(log, f"=== start slot={slot} mode={self.cfg.mode}")
@@ -247,7 +254,8 @@ class SessionRunner:
             or not report.read_text(encoding="utf-8").strip()
         )
         if stale_or_empty:
-            report.write_text(fallback_text(slot, rc, _tail(logfile), self.cfg.language), encoding="utf-8")
+            tail = _tail(logfile, offset=log_start)
+            report.write_text(fallback_text(slot, rc, tail, self.cfg.language), encoding="utf-8")
 
         report_text = report.read_text(encoding="utf-8")
         rows = [r for r in Store(self.paths).entries() if str(r["ts"]) >= since]
@@ -267,10 +275,11 @@ class SessionRunner:
         error_lines = _report_error_lines(report_text)
         if rc != 0 or stale_or_empty or error_lines:
             reason = f"slot={slot}, exit={rc}"
+            log_tail = _tail(logfile, 15, log_start)
             if stale_or_empty and rc == 0 and not error_lines:
-                details = "Agent zakończył z kodem 0, ale nie zapisał świeżego raportu.\n" + _tail(logfile, 15)
+                details = "Agent zakończył z kodem 0, ale nie zapisał świeżego raportu.\n" + log_tail
             else:
-                details = "\n".join(error_lines) if error_lines else _tail(logfile, 15)
+                details = "\n".join(error_lines) if error_lines else log_tail
             self._notify_error(self.cfg, f"Sesja nie powiodła się ({reason})", details or report_text[:800])
 
         return rc

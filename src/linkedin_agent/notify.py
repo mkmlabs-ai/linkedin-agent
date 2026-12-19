@@ -10,13 +10,42 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from .settings import Config
+from .settings import Config, Paths, project_root
+
+# Looked up at call time (never bound as a default argument) so the test suite
+# can block real network calls in one place: tests/conftest.py.
+_urlopen: Callable[..., Any] = urllib.request.urlopen
+
+
+def _state_file() -> Path:
+    return Paths(project_root()).data / ".alert-state.json"
+
+
+def _load_state(path: Path) -> dict[str, float]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {str(k): float(v) for k, v in data.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
+
+
+def _save_state(path: Path, state: dict[str, float]) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(state), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        pass
 
 
 def _read_env_file(path: Path) -> dict[str, str]:
@@ -64,10 +93,16 @@ def send_telegram_error(
     title: str,
     details: str,
     *,
-    urlopen: Callable[..., Any] = urllib.request.urlopen,
+    urlopen: Callable[..., Any] | None = None,
     timeout: float = 10.0,
+    now: Callable[[], float] = time.time,
 ) -> bool:
-    """Send a concise error alert to Telegram. Returns True on HTTP 200 OK."""
+    """Send a concise error alert to Telegram. Returns True on HTTP 200 OK.
+
+    The same alert title is sent at most once per
+    ``notify.telegram_min_interval_minutes``, so a failure that repeats (a retry
+    loop, a broken schedule) can never flood the owner.
+    """
     if not cfg.telegram_on_error:
         return False
     token, chat_id = resolve_telegram_credentials(cfg)
@@ -75,6 +110,12 @@ def send_telegram_error(
         return False
 
     clean_title = title.replace("\u2014", "-").replace("\u2013", "-").strip()
+    window = cfg.telegram_min_interval_minutes * 60
+    state_path = _state_file()
+    state = _load_state(state_path)
+    ts = now()
+    if window > 0 and 0 <= ts - state.get(clean_title, float("-inf")) < window:
+        return False
     clean_details = details.replace("\u2014", "-").replace("\u2013", "-").strip()
     if len(clean_details) > 3200:
         clean_details = clean_details[:3200] + "\n..."
@@ -84,7 +125,12 @@ def send_telegram_error(
     payload = json.dumps({"chat_id": chat_id, "text": text}).encode("utf-8")
     req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"}, method="POST")
     try:
-        with urlopen(req, timeout=timeout) as resp:
-            return getattr(resp, "status", 200) == 200
+        with (urlopen or _urlopen)(req, timeout=timeout) as resp:
+            ok = getattr(resp, "status", 200) == 200
     except (urllib.error.URLError, OSError, TimeoutError):
         return False
+    if ok and window > 0:
+        state = {k: v for k, v in state.items() if 0 <= ts - v < window}
+        state[clean_title] = ts
+        _save_state(state_path, state)
+    return ok

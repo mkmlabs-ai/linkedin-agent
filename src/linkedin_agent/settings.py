@@ -83,6 +83,7 @@ DEFAULTS: dict[str, Any] = {
         "command": None,
         "telegram_on_error": True,
         "telegram_env_file": "~/.config/mkm/secrets.env",
+        "telegram_min_interval_minutes": 60,
     },
 }
 
@@ -233,6 +234,7 @@ class Config:
     notify_command: list[str] | None
     telegram_on_error: bool
     telegram_env_file: str
+    telegram_min_interval_minutes: float
     raw: dict[str, Any]
 
     @property
@@ -335,6 +337,9 @@ def parse_config(data: dict[str, Any]) -> Config:
         raise ConfigError("notify.command: must be null or a non-empty list of strings")
     telegram_on_error = bool(notify.get("telegram_on_error", True))
     telegram_env_file = str(notify.get("telegram_env_file") or "~/.config/mkm/secrets.env")
+    min_interval = notify.get("telegram_min_interval_minutes", 60)
+    if isinstance(min_interval, bool) or not isinstance(min_interval, (int, float)) or min_interval < 0:
+        raise ConfigError("notify.telegram_min_interval_minutes: must be a number >= 0")
 
     r = raw["runner"]
     runner = Runner(
@@ -402,6 +407,7 @@ def parse_config(data: dict[str, Any]) -> Config:
         notify_command=command,
         telegram_on_error=telegram_on_error,
         telegram_env_file=telegram_env_file,
+        telegram_min_interval_minutes=float(min_interval),
         raw=raw,
     )
 
