@@ -38,6 +38,17 @@ def _no_real_telegram(monkeypatch, tmp_path):
         raise AssertionError("a test tried to send a real Telegram alert; inject notify_error or urlopen")
 
     monkeypatch.setattr("linkedin_agent.notify._urlopen", blocked)
+    from linkedin_agent import notify
+
+    real_read = notify._read_env_file
+    home = Path.home().resolve()
+
+    def read_env_file(path):
+        # only files a test created itself; never the owner's real secrets
+        resolved = Path(path).resolve()
+        return {} if home == resolved or home in resolved.parents else real_read(path)
+
+    monkeypatch.setattr("linkedin_agent.notify._read_env_file", read_env_file)
     monkeypatch.setattr("linkedin_agent.notify._state_file", lambda: tmp_path / "alert-state.json")
     for name in (
         "LINKEDIN_TELEGRAM_BOT_TOKEN",

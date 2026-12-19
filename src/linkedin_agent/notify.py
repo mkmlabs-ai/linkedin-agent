@@ -8,7 +8,10 @@ secrets are never hardcoded or logged.
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
+import math
 import os
 import time
 import urllib.error
@@ -35,7 +38,34 @@ def _load_state(path: Path) -> dict[str, float]:
         return {}
     if not isinstance(data, dict):
         return {}
-    return {str(k): float(v) for k, v in data.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
+    state: dict[str, float] = {}
+    for key, value in data.items():
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            continue
+        try:
+            ts = float(value)
+        except OverflowError:
+            continue
+        if math.isfinite(ts):
+            state[str(key)] = ts
+    return state
+
+
+@contextlib.contextmanager
+def _state_lock(path: Path):
+    """Serialise check + send + update across processes (`li finalize` runs
+    outside the session lock). Best effort: an unwritable data dir never blocks an alert."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fh = path.with_suffix(".lock").open("w")
+    except OSError:
+        yield
+        return
+    try:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        yield
+    finally:
+        fh.close()
 
 
 def _save_state(path: Path, state: dict[str, float]) -> None:
@@ -110,11 +140,29 @@ def send_telegram_error(
         return False
 
     clean_title = title.replace("\u2014", "-").replace("\u2013", "-").strip()
+    with _state_lock(_state_file()):
+        return _send_rate_limited(cfg, clean_title, details, token, chat_id, urlopen, timeout, now())
+
+
+def _send_rate_limited(
+    cfg: Config,
+    clean_title: str,
+    details: str,
+    token: str,
+    chat_id: str,
+    urlopen: Callable[..., Any] | None,
+    timeout: float,
+    ts: float,
+) -> bool:
     window = cfg.telegram_min_interval_minutes * 60
     state_path = _state_file()
     state = _load_state(state_path)
-    ts = now()
-    if window > 0 and 0 <= ts - state.get(clean_title, float("-inf")) < window:
+    last = state.get(clean_title, float("-inf"))
+    if window > 0 and ts - last < window:
+        if last > ts:
+            # The clock was set back: keep one full cooldown from now, never an open-ended one.
+            state[clean_title] = ts
+            _save_state(state_path, state)
         return False
     clean_details = details.replace("\u2014", "-").replace("\u2013", "-").strip()
     if len(clean_details) > 3200:
@@ -130,7 +178,7 @@ def send_telegram_error(
     except (urllib.error.URLError, OSError, TimeoutError):
         return False
     if ok and window > 0:
-        state = {k: v for k, v in state.items() if 0 <= ts - v < window}
+        state = {k: min(v, ts) for k, v in state.items() if ts - v < window}
         state[clean_title] = ts
         _save_state(state_path, state)
     return ok

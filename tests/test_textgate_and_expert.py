@@ -50,7 +50,9 @@ def test_finalize_success_with_real_strip_watermarks(paths, write_config, tmp_pa
     )
     cfg = load_config(paths)
     draft = tmp_path / "comment.md"
-    draft.write_text("Na produkcji warto pilnować klucza idempotencji przy retry CRM.\n\n---SOURCES---\nhttps://x.test\n")
+    draft.write_text(
+        "Na produkcji warto pilnować klucza idempotencji przy retry CRM.\n\n---SOURCES---\nhttps://x.test\n"
+    )
 
     def fake_run(cmd, **kw):
         if "--engine" in cmd:
@@ -227,8 +229,23 @@ def test_telegram_alert_with_same_title_is_rate_limited(tmp_path):
 
     off = parse_config({"notify": {"telegram_env_file": str(env_file), "telegram_min_interval_minutes": 0}})
     assert send_telegram_error(off, "A", "d", urlopen=urlopen, now=lambda: clock[0]) is True
-    with pytest.raises(ConfigError, match="telegram_min_interval_minutes"):
-        parse_config({"notify": {"telegram_min_interval_minutes": -1}})
+    clock[0] -= 100000  # clock set backwards: the cooldown still holds
+    assert send("A") is False
+    clock[0] += 3601  # ...but only for one window counted from the corrected clock
+    assert send("A") is True
+    for bad in (-1, float("nan"), float("inf")):
+        with pytest.raises(ConfigError, match="telegram_min_interval_minutes"):
+            parse_config({"notify": {"telegram_min_interval_minutes": bad}})
+
+
+def test_alert_state_ignores_garbage(tmp_path):
+    from linkedin_agent.notify import _load_state
+
+    f = tmp_path / "s.json"
+    f.write_text('{"a": 1e999, "b": ' + "1" + "0" * 400 + ', "c": true, "d": "x", "e": 5}')
+    assert _load_state(f) == {"e": 5.0}
+    f.write_text("[1]")
+    assert _load_state(f) == {}
 
 
 def test_runner_alerts_telegram_on_failure_and_respects_weekend_and_skip(paths, write_config, monkeypatch):
@@ -588,4 +605,3 @@ def test_review_regressions_p1_and_p2(paths, write_config, tmp_path):
         assert res_two.rc == EXIT_OK
     checks = {c.name: c for c in doctor.run_checks(paths)}
     assert checks["limits"].ok is True
-
