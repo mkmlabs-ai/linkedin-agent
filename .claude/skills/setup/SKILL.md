@@ -43,7 +43,7 @@ installing anything:
 | --- | --- |
 | `python` | macOS asks to install the Command Line Tools on first `python3` run: tell the user to click "Install" and wait. Or run `xcode-select --install`. |
 | `runner_cli` | Scheduled sessions require `agy` (`--model gemini-4-neon-medium`). Ensure Antigravity CLI (`agy`) is installed and `~/.local/bin` is on PATH. |
-| `ego_lite` | If `ego-browser` exists, the `ego-browser` skill's install guide applies. Otherwise send the user to https://lite.ego.app/ to download and install Ego Lite, open it and finish its onboarding (it adds the `ego-browser` command). Wait until they say it is done, then check again. If the command is still not found, try `export PATH="$HOME/.local/bin:$PATH"`. |
+| `ego_lite` | On macOS: install Ego Lite from https://lite.ego.app/ and finish its onboarding (`ego-browser`). On Linux (`dedi_mati_ovh`): use Camoufox with persistent profile `~/.camoufox/linkedin-agent` instead of Ego Lite. |
 | `macos` false | Scheduling works only on macOS. Explain they can still run sessions by hand with `bin/li run morning --now`. |
 
 `config`, `voice.md`, `topics.md`, `schedule` are filled in by the next

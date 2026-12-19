@@ -27,6 +27,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from .notify import send_telegram_error
 from .proof import load_proof_numbers
@@ -142,6 +143,21 @@ def _append_gate_log(paths: Paths, record: dict[str, Any]) -> None:
         fh.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
+def distinct_source_domains(urls: list[str]) -> set[str]:
+    """Extract normalized independent domains from ``https://`` URLs."""
+    domains: set[str] = set()
+    for url in urls:
+        parts = urlsplit(url.strip())
+        if parts.scheme.lower() != "https" or not parts.netloc:
+            continue
+        host = parts.netloc.lower()
+        if host.startswith("www."):
+            host = host[4:]
+        if host:
+            domains.add(host)
+    return domains
+
+
 def _check_verified_numbers(
     draft: str,
     final: str,
@@ -150,14 +166,14 @@ def _check_verified_numbers(
     has_verified_sources: bool = False,
 ) -> list[str]:
     """Every number in final text must come from a public:true proof.json card,
-    or (for sourced posts with >=2 URLs under ---SOURCES---) from the draft."""
+    or (ONLY for posts with >=2 independent HTTPS domains under ---SOURCES---) from the draft."""
     allowed = set(proof_numbers)
     if has_verified_sources:
         allowed |= set(_NUMBER_RE.findall(draft))
     unverified = [n for n in _NUMBER_RE.findall(final) if n not in allowed]
     if unverified:
         return [
-            "unverified numbers not in public proof.json (or >=2 ---SOURCES--- URLs): "
+            "unverified numbers not in public proof.json (or post with >=2 independent ---SOURCES--- domains): "
             + ", ".join(sorted(set(unverified)))
         ]
     return []
@@ -179,7 +195,7 @@ def finalize_draft(
 
     raw_draft = draft_path.read_text(encoding="utf-8")
     body, source_urls = split_sources(raw_draft)
-    has_verified_sources = len(set(source_urls)) >= 2
+    has_verified_sources = kind == "post" and len(distinct_source_domains(source_urls)) >= 2
 
     copywriting_path = Path(cfg.writing.copywriting_skill)
     if not copywriting_path.exists():

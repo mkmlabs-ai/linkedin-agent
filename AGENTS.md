@@ -10,7 +10,7 @@ When invoked with `Run the linkedin-session skill for slot=<slot>...`:
 - Every outbound text (post, comment, reply, first comment, or approval-only follow-up draft) MUST follow the global `copywriting` skill (`/home/ubuntu/orca/projects/BRAIN/claude/skills/copywriting/SKILL.md` or `writing.copywriting_skill` in config) and pass through `bin/li finalize --kind <kind> --draft <file>` (which runs `/usr/local/bin/humanizer --engine gemini` and `strip-watermarks.py --check`).
 - Hard stop on any humanizer error (`exit 3`): NEVER publish raw unhumanized text, never fall back to another engine, and let the runner/gate notify the owner on Telegram.
 - Before submitting any live action, record pre-publish intent (`bin/li intent`), publish the exact contents of `*.final.txt`, and log with `bin/li log ... --text-file <final>`. `bin/li log` rejects any ungated outbound text (`UNGATED`, exit 2).
-- Use the `ego-browser` skill for every browser action.
+- Use the host-appropriate browser: `ego-browser` (Ego Lite) on macOS, or Camoufox (`~/.camoufox/linkedin-agent`) on Linux (`dedi_mati_ovh`).
 - Work only inside the project root (the current directory). Do not edit files outside `data/`.
 - Do not change `data/config.json`. Finish with the report from section 7 written to the path given in the prompt.
 
@@ -27,5 +27,5 @@ When invoked with `Run the linkedin-session skill for slot=<slot>...`:
 - CLI: `bin/li` (state, limits, intent, finalize, log, relation, metrics, runner, schedule, doctor). Code in `src/linkedin_agent/`, tests in `tests/`.
 - Private state is `data/` (git-ignored): config, voice, topics, proof, targets, plan, log, intents, textgate, relationships, drafts, reports. Never commit anything from `data/` and never copy personal facts into tracked files.
 - Mode: `data/config.json` `mode` = `dry_run` or `live`. Emergency stop: `touch data/STOP`.
-- No external posting APIs. Browser = Ego Lite only.
+- No external posting APIs. Browser = Ego Lite on macOS, Camoufox (`~/.camoufox/linkedin-agent`) on Linux.
 - Before committing: `uv run --no-project --with pytest python -m pytest` and `uvx ruff check .`.

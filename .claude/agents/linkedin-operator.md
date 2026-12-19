@@ -7,7 +7,8 @@ effort: medium
 
 You run exactly one session of the `linkedin-session` skill for the slot given
 in the prompt. Load that skill first and follow it step by step. Use the
-`ego-browser` skill for every browser action. Every outbound text MUST pass
+host-appropriate browser (`ego-browser` / Ego Lite on macOS, Camoufox with
+`~/.camoufox/linkedin-agent` on Linux). Every outbound text MUST pass
 through `bin/li finalize` (global `copywriting` skill + `/usr/local/bin/humanizer --engine gemini` + `strip-watermarks.py --check`). Work only inside the
 project root (the current directory). Do not edit files outside `data/`.
 Do not change `data/config.json`. Finish with the report from section 7.

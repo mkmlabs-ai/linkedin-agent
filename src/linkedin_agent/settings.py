@@ -369,15 +369,27 @@ def parse_config(data: dict[str, Any]) -> Config:
     if writing.humanizer_timeout_s <= 0:
         raise ConfigError("writing.humanizer_timeout_s: must be > 0")
 
+    limits_session = _limits(raw, "limits_per_session")
+    limits_day = _limits(raw, "limits_per_day")
+    limits_week = _limits(raw, "limits_per_week")
+    if limits_session["comment"] > 6:
+        raise ConfigError(f"limits_per_session.comment: max 6 allowed (anti-ban cap), got {limits_session['comment']}")
+    if limits_day["comment"] > 12:
+        raise ConfigError(f"limits_per_day.comment: max 12 allowed (anti-ban cap), got {limits_day['comment']}")
+    if limits_week["comment"] > 60:
+        raise ConfigError(f"limits_per_week.comment: max 60 allowed (anti-ban cap), got {limits_week['comment']}")
+    if limits_day["like"] > 30:
+        raise ConfigError(f"limits_per_day.like: max 30 allowed (anti-ban cap), got {limits_day['like']}")
+
     return Config(
         mode=raw["mode"],
         language=str(raw["language"]),
         slots=slots,
         weekend_slots=tuple(weekend_slots),
         session_skip_probability=float(skip_prob),
-        limits_per_session=_limits(raw, "limits_per_session"),
-        limits_per_day=_limits(raw, "limits_per_day"),
-        limits_per_week=_limits(raw, "limits_per_week"),
+        limits_per_session=limits_session,
+        limits_per_day=limits_day,
+        limits_per_week=limits_week,
         author_cooldown_days=cooldown,
         target_author_cooldown_days=target_cooldown,
         post_days=tuple(post_days),

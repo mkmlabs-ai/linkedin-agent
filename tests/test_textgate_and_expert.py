@@ -508,8 +508,48 @@ def test_review_regressions_p1_and_p2(paths, write_config, tmp_path):
     assert m["outcomes"]["author_replied"] == 1
     assert m["outcomes"]["podcast_invite"] == 0
 
-    # 8. doctor flags unsafe retained legacy limits
-    write_config(limits_per_session={"comment": 8}, limits_per_day={"comment": 22, "like": 55})
+    # 8. Hard anti-ban cap rejects legacy 8/22/55 limits in parse_config
+    with pytest.raises(ConfigError, match=r"limits_per_session\.comment"):
+        parse_config({"limits_per_session": {"comment": 8}})
+    with pytest.raises(ConfigError, match=r"limits_per_day\.comment"):
+        parse_config({"limits_per_day": {"comment": 22}})
+    with pytest.raises(ConfigError, match=r"limits_per_day\.like"):
+        parse_config({"limits_per_day": {"like": 55}})
+
+    # 9. ---SOURCES--- exception applies ONLY to post with >=2 independent HTTPS domains
+    if REAL_STRIP.exists():
+        write_config(writing={"engine": "gemini", "strip_bin": str(REAL_STRIP)}, notify={"telegram_on_error": False})
+        cfg_gate = load_config(paths)
+        same_host_post = tmp_path / "same_host_post.md"
+        same_host_post.write_text(
+            ("Wdrożenie modeli na produkcji przyniosło 999% wzrostu kosztów przy braku limitów. " * 4)
+            + "\n\n---SOURCES---\nhttps://example.com/a#1\nhttps://www.example.com/a#2\n"
+        )
+
+        def fake_run_ok(cmd, **kw):
+            if "--engine" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, stdout=kw["input"] + "\n", stderr="")
+            return subprocess.run(cmd, **kw)
+
+        res_same = finalize_draft(paths, cfg_gate, "post", same_host_post, run=fake_run_ok)
+        assert res_same.rc == EXIT_LINT and "unverified numbers" in res_same.message
+
+        # Comment with 2 distinct domains still cannot bypass proof.json
+        sourced_comment = tmp_path / "sourced_comment.md"
+        sourced_comment.write_text(
+            "Na produkcji widzieliśmy 999% skok kosztów.\n\n---SOURCES---\nhttps://a.example/1\nhttps://b.example/2\n"
+        )
+        res_comment = finalize_draft(paths, cfg_gate, "comment", sourced_comment, run=fake_run_ok)
+        assert res_comment.rc == EXIT_LINT and "unverified numbers" in res_comment.message
+
+        # Post with 2 independent HTTPS domains passes
+        two_domains_post = tmp_path / "two_domains_post.md"
+        two_domains_post.write_text(
+            ("Nowy raport pokazuje 999% wzrostu użycia agentów w firmach w ostatnim kwartale. " * 4)
+            + "\n\n---SOURCES---\nhttps://source-one.example/report\nhttps://source-two.example/analysis\n"
+        )
+        res_two = finalize_draft(paths, cfg_gate, "post", two_domains_post, run=fake_run_ok)
+        assert res_two.rc == EXIT_OK
     checks = {c.name: c for c in doctor.run_checks(paths)}
-    assert checks["limits"].ok is False
+    assert checks["limits"].ok is True
 

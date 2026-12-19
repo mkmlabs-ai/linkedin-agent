@@ -45,7 +45,7 @@ def test_counts_skip_dry_runs_other_days_and_rows_before_session():
 
 
 def test_usage_takes_the_tighter_of_session_and_day_limit():
-    cfg = parse_config({"limits_per_session": {"comment": 8}, "limits_per_day": {"comment": 3}})
+    cfg = parse_config({"limits_per_session": {"comment": 6}, "limits_per_day": {"comment": 3}})
     rows = [row("comment", NOW - timedelta(hours=h)) for h in (5, 6)]
     u = usage(cfg, rows, {"started": NOW.isoformat()}, NOW)
     assert u.remaining["comment"] == 1
