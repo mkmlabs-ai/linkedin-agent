@@ -349,6 +349,10 @@ def parse_config(data: dict[str, Any]) -> Config:
     )
     if runner.timeout_minutes <= 0 or runner.jitter_minutes < 0:
         raise ConfigError("runner: timeout_minutes must be > 0 and jitter_minutes >= 0")
+    if os.path.basename(runner.claude_bin) != "agy":
+        raise ConfigError(f"runner.claude_bin: must be 'agy' (Gemini 4 Neon Medium only), got {runner.claude_bin!r}")
+    if runner.model != "gemini-4-neon-medium":
+        raise ConfigError(f"runner.model: must be 'gemini-4-neon-medium', got {runner.model!r}")
 
     w = raw["writing"]
     engine = str(w["engine"])

@@ -59,6 +59,7 @@ def record_relation(
     archetype: str | None = None,
     proof_id: str | None = None,
     note: str = "",
+    dry: bool = False,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     if event not in RELATION_EVENTS:
@@ -77,6 +78,7 @@ def record_relation(
         "archetype": archetype,
         "proof_id": proof_id,
         "note": note.strip(),
+        "dry": dry,
     }
     paths.data.mkdir(parents=True, exist_ok=True)
     with paths.relationships.open("a", encoding="utf-8") as fh:
@@ -89,21 +91,36 @@ def compute_metrics(paths: Paths, *, days: int = 7, now: datetime | None = None)
     cutoff = now_iso(ref - timedelta(days=days))
 
     log_rows = [r for r in Store(paths).entries() if not r.get("dry") and str(r.get("ts") or "") >= cutoff]
-    rel_rows = [r for r in _read_jsonl(paths.relationships) if str(r.get("ts") or "") >= cutoff]
+    raw_rel = [r for r in _read_jsonl(paths.relationships) if not r.get("dry") and str(r.get("ts") or "") >= cutoff]
+    # Deduplicate repeated scan records for the same author/event/thread/comment.
+    seen_rel: set[tuple[Any, ...]] = set()
+    rel_rows: list[dict[str, Any]] = []
+    for r in raw_rel:
+        key = (r.get("author_key"), r.get("event"), r.get("thread_url"), r.get("comment_id"))
+        if key not in seen_rel:
+            seen_rel.add(key)
+            rel_rows.append(r)
 
     actions = Counter(r.get("action") for r in log_rows)
     archetypes = Counter(r.get("archetype") for r in log_rows if r.get("archetype"))
-    tiers = Counter(r.get("target_tier") for r in log_rows if r.get("target_tier"))
+    tiers = Counter(r.get("target_tier") for r in log_rows if r.get("action") == "comment" and r.get("target_tier"))
     proof_ids = Counter(r.get("proof_id") for r in log_rows if r.get("proof_id"))
 
     rel_events = Counter(r.get("event") for r in rel_rows)
-    tier_ab_replies = sum(
-        1 for r in rel_rows if r.get("event") == "author_replied" and str(r.get("tier") or "").upper() in ("A", "B")
-    )
-    tier_ab_comments = sum(
-        1 for r in log_rows if r.get("action") == "comment" and str(r.get("target_tier") or "").upper() in ("A", "B")
-    )
-    reply_rate_ab = round(tier_ab_replies / tier_ab_comments, 3) if tier_ab_comments else 0.0
+    tier_ab_threads = {
+        normalize_url(str(r.get("url") or ""))
+        for r in log_rows
+        if r.get("action") == "comment" and str(r.get("target_tier") or "").upper() in ("A", "B") and r.get("url")
+    }
+    replied_ab_threads = {
+        normalize_url(str(r.get("thread_url") or ""))
+        for r in rel_rows
+        if r.get("event") == "author_replied"
+        and str(r.get("tier") or "").upper() in ("A", "B")
+        and r.get("thread_url")
+    }
+    matched_ab = len(tier_ab_threads & replied_ab_threads)
+    reply_rate_ab = round(matched_ab / len(tier_ab_threads), 3) if tier_ab_threads else 0.0
 
     return {
         "window_days": days,

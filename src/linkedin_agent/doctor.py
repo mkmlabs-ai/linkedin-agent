@@ -118,6 +118,24 @@ def run_checks(paths: Paths) -> list[Check]:
             )
         )
 
+        safe_limits = (
+            cfg.limits_per_session["comment"] <= 6
+            and cfg.limits_per_day["comment"] <= 12
+            and cfg.limits_per_day["like"] <= 30
+            and cfg.limits_per_week["comment"] <= 60
+        )
+        checks.append(
+            Check(
+                "limits",
+                safe_limits,
+                (
+                    f"comment {cfg.limits_per_session['comment']}/{cfg.limits_per_day['comment']}/"
+                    f"{cfg.limits_per_week['comment']}, like {cfg.limits_per_day['like']}/day"
+                ),
+                "Lower limits in data/config.json to <= 6/session, 12/day, 60/week comments and <= 30 likes/day.",
+            )
+        )
+
     ego = find_cli("ego-browser")
     app = next(
         (p for p in (Path("/Applications/ego lite.app"), Path.home() / "Applications" / "ego lite.app") if p.exists()),

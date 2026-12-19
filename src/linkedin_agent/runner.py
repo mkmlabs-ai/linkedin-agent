@@ -195,7 +195,12 @@ class SessionRunner:
                 if not acquired:
                     self._log(log, "another session is running, skipping")
                     return 0
-                return self._session(slot, day, log, logfile)
+                try:
+                    return self._session(slot, day, log, logfile)
+                except Exception as exc:
+                    self._log(log, f"unhandled session exception: {exc!r}")
+                    self._notify_error(self.cfg, f"Nieoczekiwany wyjątek sesji (slot={slot})", repr(exc))
+                    raise
 
     def _ensure_browser(self, log: IO[str]) -> None:
         r = self.cfg.runner
@@ -260,9 +265,12 @@ class SessionRunner:
                 self._log(log, f"notify failed: {exc}")
 
         error_lines = _report_error_lines(report_text)
-        if rc != 0 or error_lines:
+        if rc != 0 or stale_or_empty or error_lines:
             reason = f"slot={slot}, exit={rc}"
-            details = "\n".join(error_lines) if error_lines else _tail(logfile, 15)
+            if stale_or_empty and rc == 0 and not error_lines:
+                details = "Agent zakończył z kodem 0, ale nie zapisał świeżego raportu.\n" + _tail(logfile, 15)
+            else:
+                details = "\n".join(error_lines) if error_lines else _tail(logfile, 15)
             self._notify_error(self.cfg, f"Sesja nie powiodła się ({reason})", details or report_text[:800])
 
         return rc

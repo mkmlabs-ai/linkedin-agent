@@ -64,7 +64,7 @@ _PLACEHOLDER_PATTERNS = (
 _URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
 _HASHTAG_RE = re.compile(r"(?<!\w)#[\wąćęłńóśźżĄĆĘŁŃÓŚŹŻ]+")
 _DASH_CLAUSE_RE = re.compile(r"(?:\u2014|\u2013| - )")
-_NUMBER_RE = re.compile(r"\b\d+(?:[.,]\d+)?%?\b")
+_NUMBER_RE = re.compile(r"(?<!\w)\d+(?:[.,]\d+)?%?(?!\w)")
 
 EXIT_OK = 0
 EXIT_FACT_SAFETY = 1
@@ -80,13 +80,20 @@ class GateResult:
     sha256: str | None = None
 
 
-def strip_sources(text: str) -> str:
-    """Drop metadata after a ``---SOURCES---`` separator line."""
+def split_sources(text: str) -> tuple[str, list[str]]:
+    """Split draft body from URLs listed after ``---SOURCES---``."""
     lines = text.splitlines()
     for idx, line in enumerate(lines):
         if line.strip() == "---SOURCES---":
-            return "\n".join(lines[:idx]).strip()
-    return text.strip()
+            body = "\n".join(lines[:idx]).strip()
+            sources = _URL_RE.findall("\n".join(lines[idx + 1 :]))
+            return body, sources
+    return text.strip(), []
+
+
+def strip_sources(text: str) -> str:
+    """Drop metadata after a ``---SOURCES---`` separator line."""
+    return split_sources(text)[0]
 
 
 def sha256_text(text: str) -> str:
@@ -135,11 +142,24 @@ def _append_gate_log(paths: Paths, record: dict[str, Any]) -> None:
         fh.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
-def _check_new_numbers(draft: str, final: str, proof_numbers: set[str]) -> list[str]:
-    allowed = set(_NUMBER_RE.findall(draft)) | proof_numbers
-    introduced = [n for n in _NUMBER_RE.findall(final) if n not in allowed]
-    if introduced:
-        return [f"humanizer introduced unverified numbers: {', '.join(sorted(set(introduced)))}"]
+def _check_verified_numbers(
+    draft: str,
+    final: str,
+    proof_numbers: set[str],
+    *,
+    has_verified_sources: bool = False,
+) -> list[str]:
+    """Every number in final text must come from a public:true proof.json card,
+    or (for sourced posts with >=2 URLs under ---SOURCES---) from the draft."""
+    allowed = set(proof_numbers)
+    if has_verified_sources:
+        allowed |= set(_NUMBER_RE.findall(draft))
+    unverified = [n for n in _NUMBER_RE.findall(final) if n not in allowed]
+    if unverified:
+        return [
+            "unverified numbers not in public proof.json (or >=2 ---SOURCES--- URLs): "
+            + ", ".join(sorted(set(unverified)))
+        ]
     return []
 
 
@@ -158,7 +178,14 @@ def finalize_draft(
         return GateResult(EXIT_LINT, f"LINT draft not found: {draft_path}")
 
     raw_draft = draft_path.read_text(encoding="utf-8")
-    body = strip_sources(raw_draft)
+    body, source_urls = split_sources(raw_draft)
+    has_verified_sources = len(set(source_urls)) >= 2
+
+    copywriting_path = Path(cfg.writing.copywriting_skill)
+    if not copywriting_path.exists():
+        msg = f"copywriting skill not found at {copywriting_path}"
+        send_telegram_error(cfg, "Brak skilla copywriting (twardy STOP)", msg)
+        return GateResult(EXIT_HUMANIZER_ERROR, f"HUMANIZER_ERROR {msg}")
 
     pre_errors = lint_text(body, kind, check_dashes=False)
     if pre_errors:
@@ -248,13 +275,18 @@ def finalize_draft(
         send_telegram_error(cfg, "Brak strip-watermarks.py (twardy STOP)", msg)
         return GateResult(EXIT_HUMANIZER_ERROR, f"HUMANIZER_ERROR {msg}")
 
-    strip_res = run(
-        [sys.executable, str(strip_bin), "--in-place", "--json-report", str(human_path)],
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
+    try:
+        strip_res = run(
+            [sys.executable, str(strip_bin), "--in-place", "--json-report", str(human_path)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        msg = f"strip-watermarks exec failed: {exc}"
+        send_telegram_error(cfg, "Błąd strip-watermarks.py (twardy STOP)", msg)
+        return GateResult(EXIT_HUMANIZER_ERROR, f"HUMANIZER_ERROR {msg}")
     if strip_res.returncode != 0:
         msg = f"strip-watermarks failed rc={strip_res.returncode}: {(strip_res.stderr or strip_res.stdout).strip()}"
         send_telegram_error(cfg, "Błąd strip-watermarks.py (twardy STOP)", msg)
@@ -264,22 +296,29 @@ def finalize_draft(
     except json.JSONDecodeError:
         strip_counts = {"raw": strip_res.stdout.strip()[:200]}
 
-    check_res = run(
-        [sys.executable, str(strip_bin), "--check", str(human_path)],
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
+    try:
+        check_res = run(
+            [sys.executable, str(strip_bin), "--check", str(human_path)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        msg = f"strip-watermarks --check exec failed: {exc}"
+        send_telegram_error(cfg, "Błąd strip-watermarks.py (twardy STOP)", msg)
+        return GateResult(EXIT_HUMANIZER_ERROR, f"HUMANIZER_ERROR {msg}")
     if check_res.returncode != 0:
         msg = f"strip-watermarks --check failed: {(check_res.stderr or check_res.stdout).strip()}"
         return GateResult(EXIT_LINT, f"LINT {msg}")
 
     final_text = human_path.read_text(encoding="utf-8").strip()
 
-    # 3. Post-lint + unverified number diff check
+    # 3. Post-lint + verified number check against public proof.json
     post_errors = lint_text(final_text, kind, check_dashes=True)
-    post_errors.extend(_check_new_numbers(body, final_text, load_proof_numbers(paths)))
+    post_errors.extend(
+        _check_verified_numbers(body, final_text, load_proof_numbers(paths), has_verified_sources=has_verified_sources)
+    )
     if post_errors:
         return GateResult(EXIT_LINT, "LINT post-check failed: " + "; ".join(post_errors))
 
@@ -305,8 +344,14 @@ def finalize_draft(
     return GateResult(EXIT_OK, f"FINAL OK {digest}", final_path=final_path, sha256=digest)
 
 
-def verify_gated_file(paths: Paths, text_file: str | None) -> tuple[bool, str, str]:
-    """Verify ``text_file`` matches an approved ``status=ok`` entry in ``data/textgate.jsonl``.
+def verify_gated_file(
+    paths: Paths,
+    text_file: str | None,
+    *,
+    expected_kind: str | None = None,
+) -> tuple[bool, str, str]:
+    """Verify ``text_file`` matches an approved ``status=ok`` entry in ``data/textgate.jsonl``
+    with matching ``kind`` (when ``expected_kind`` is specified).
 
     Returns ``(ok, sha256_or_empty, reason)``.
     """
@@ -330,6 +375,9 @@ def verify_gated_file(paths: Paths, text_file: str | None) -> tuple[bool, str, s
         except json.JSONDecodeError:
             continue
         if row.get("status") == "ok" and row.get("sha256") == digest:
+            if expected_kind and row.get("kind") != expected_kind:
+                continue
             return True, digest, "OK"
 
-    return False, "", f"UNGATED: sha256 {digest[:12]} not found in textgate.jsonl (run `bin/li finalize` first)"
+    kind_note = f" for kind={expected_kind}" if expected_kind else ""
+    return False, "", f"UNGATED: sha256 {digest[:12]}{kind_note} not found in textgate.jsonl (run `bin/li finalize`)"

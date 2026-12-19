@@ -24,7 +24,7 @@ def test_full_session_flow(paths, capsys, write_config, tmp_path):
     assert main(["target", url, "--author", "Ann"]) == 0
     # Ungated file must be rejected before textgate.jsonl approval
     assert main(["log", "comment", "--url", url, "--author", "Ann", "--text-file", str(draft)]) == 2
-    paths.textgate.write_text(json.dumps({"status": "ok", "sha256": sha256_text(text)}) + "\n")
+    paths.textgate.write_text(json.dumps({"status": "ok", "kind": "comment", "sha256": sha256_text(text)}) + "\n")
     assert main(["log", "comment", "--url", url, "--author", "Ann", "--text-file", str(draft)]) == 0
     assert main(["can", "comment"]) == 1
     assert main(["target", url + "?utm_source=share"]) == 1

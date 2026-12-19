@@ -24,7 +24,7 @@ REQUIRED_FIELDS = (
     "public",
 )
 VALID_STAGES = ("production", "test")
-_NUMBER_RE = re.compile(r"\b\d+(?:[.,]\d+)?%?\b")
+_NUMBER_RE = re.compile(r"(?<!\w)\d+(?:[.,]\d+)?%?(?!\w)")
 
 
 @dataclass(frozen=True)
@@ -76,6 +76,9 @@ def load_proof_cards(paths: Paths) -> tuple[list[ProofCard], list[str]]:
         if stage not in VALID_STAGES:
             errors.append(f"card {cid}: stage must be one of {VALID_STAGES}, got {stage!r}")
             continue
+        if not isinstance(item["public"], bool):
+            errors.append(f"card {cid}: public must be a boolean (true/false), got {item['public']!r}")
+            continue
         topics_raw = item.get("topics") or []
         topics = tuple(str(t).strip() for t in topics_raw if str(t).strip()) if isinstance(topics_raw, list) else ()
         cards.append(
@@ -90,7 +93,7 @@ def load_proof_cards(paths: Paths) -> tuple[list[ProofCard], list[str]]:
                 alternative=str(item.get("alternative") or "").strip(),
                 date=str(item["date"]).strip(),
                 source=str(item["source"]).strip(),
-                public=bool(item["public"]),
+                public=item["public"],
                 topics=topics,
             )
         )

@@ -42,7 +42,7 @@ installing anything:
 | Missing | What to do |
 | --- | --- |
 | `python` | macOS asks to install the Command Line Tools on first `python3` run: tell the user to click "Install" and wait. Or run `xcode-select --install`. |
-| `claude` | You are running inside Claude Code, but the scheduled sessions need the `claude` command. Run `curl -fsSL https://claude.ai/install.sh | bash`, then `claude --version`. |
+| `runner_cli` | Scheduled sessions require `agy` (`--model gemini-4-neon-medium`). Ensure Antigravity CLI (`agy`) is installed and `~/.local/bin` is on PATH. |
 | `ego_lite` | If `ego-browser` exists, the `ego-browser` skill's install guide applies. Otherwise send the user to https://lite.ego.app/ to download and install Ego Lite, open it and finish its onboarding (it adds the `ego-browser` command). Wait until they say it is done, then check again. If the command is still not found, try `export PATH="$HOME/.local/bin:$PATH"`. |
 | `macos` false | Scheduling works only on macOS. Explain they can still run sessions by hand with `bin/li run morning --now`. |
 
@@ -78,9 +78,8 @@ Ask:
    - Codziennie
    - Wcale, tylko komentarze i odpowiedzi
 3. **Jak aktywnie komentować?**
-   - Normalnie: do 5 komentarzy na sesję, 12 dziennie (polecane)
-   - Spokojnie: do 3 na sesję, 6 dziennie
-   - Aktywnie: do 8 na sesję, 22 dziennie
+   - Normalnie: do 6 komentarzy na sesję, 12 dziennie, 60 tygodniowo (polecane)
+   - Spokojnie: do 3 na sesję, 6 dziennie, 30 tygodniowo
 4. **Godziny:** propose 08:05 / 12:35 / 18:15 (only the chosen sessions),
    options "Pasują (polecane)" / "Chcę inne". For "inne", ask for HH:MM
    per session. The agent adds a random 0-35 min delay anyway.
@@ -92,9 +91,8 @@ Mapping to `data/config.json`:
 | 3 / 2 / 1 sessions | `schedule.times` = `{morning, midday, evening}` / `{morning, evening}` / `{morning}` |
 | pon-śr-pt / dni robocze / codziennie | `post_days` = `["mon","wed","fri"]` / `["mon".."fri"]` / all 7 |
 | wcale | `limits_per_day.post` = 0, `limits_per_session.post` = 0 |
-| spokojnie | comment 3/6, reply 10/20, like 8/20 (session/day) |
-| normalnie | comment 5/12, reply 15/30, like 12/35 |
-| aktywnie | comment 8/22, reply 15/40, like 20/55 |
+| spokojnie | comment 3/6/30, reply 10/20/100, like 8/20/100 (session/day/week) |
+| normalnie | comment 6/12/60, reply 15/40/200, like 15/30/150 (session/day/week) |
 
 Keep `post` at 1/1 unless "wcale". The post is written in the morning
 session, so with one session a day it is that one.
@@ -124,11 +122,10 @@ Ask: **Skąd mam wziąć Twój styl pisania?**
 - Opiszę go słowami: ask 3 short questions (formal or casual, short or
   long sentences, emoji yes/no).
 
-Then write `data/voice.md` following `templates/voice.example.md`: who they
-are, how they sound (with 3-5 of their real phrases), what they never say,
-their positions, and **Proof**: only facts and numbers the user actually
-gave or published. Never invent proof. Write `data/topics.md` following
-`templates/topics.example.md`.
+Then write `data/voice.md` following `templates/voice.example.md`, `data/topics.md`
+following `templates/topics.example.md`, at least one verified `public: true` card
+in `data/proof.json` (never invent numbers), and initial Tier A/B/C/D profiles
+in `data/targets.md` (podcast hosts, webinar/event organizers, B2B founders, tech editors).
 
 Build `feed_search_queries` from the topics: 6-10 short phrases in the
 profile language, the way people would write them in posts.
@@ -157,7 +154,9 @@ Write, following the `li-post` and `li-comment` skills and `data/voice.md`:
 - one sample post on their top topic (no invented facts),
 - one sample comment to a typical post in their niche.
 
-Run both through `li-human`. Show them and ask: **Brzmi jak Ty?**
+Save both samples in `data/drafts/` and run both through `bin/li finalize --kind post|comment --draft <file>`
+(which runs global `copywriting` + `/usr/local/bin/humanizer --engine gemini` + `strip-watermarks.py --check`).
+Show the resulting `*.final.txt` texts and ask: **Brzmi jak Ty?**
 - Tak, zostaw (polecane)
 - Bardziej na luzie
 - Bardziej konkretnie i krócej

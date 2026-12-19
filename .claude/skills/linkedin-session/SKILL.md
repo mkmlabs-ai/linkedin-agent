@@ -8,9 +8,10 @@ description: >-
 
 # linkedin-session
 
-You operate the owner's own LinkedIn account in Ego Lite (skill `ego-browser`,
-run `ego-browser skill` first and follow it). The owner is logged in there.
-Everything you write is published under the owner's name, so quality and
+You operate the owner's own LinkedIn account using the host-appropriate browser:
+- On **macOS**: Ego Lite (`ego-browser` skill, run `ego-browser skill` first).
+- On **Linux (`dedi_mati_ovh`)**: Camoufox with persistent profile `~/.camoufox/linkedin-agent` (never Ego Lite on Linux).
+The owner is logged in there. Everything you write is published under the owner's name, so quality and
 practitioner authority beat volume: skip a post rather than write a weak comment.
 
 All paths below are relative to the project root (the directory that holds
@@ -165,6 +166,8 @@ in live mode, then `bin/li log like --url <post-url> --author "<name>"` and paus
 2. Collect top-level comments and direct replies to the owner with no answer yet.
 3. If an author from `targets.md` replied to or reacted to the owner's comment, record it with
    `bin/li relation --author "<name>" --profile-url <profile-url> --event author_replied|author_reacted --thread-url <url>`.
+   Whenever a commenter asks for materials, invites to a podcast/webinar, or asks about collaboration,
+   record that outcome immediately via `bin/li relation --author "<name>" --profile-url <profile-url> --event material_request|podcast_invite|webinar_invite|collab_inquiry --thread-url <url> --note "<short context>"`.
 4. Triage with `li-reply` in strict priority order: **MEDIA/EVENT** (podcast host,
    webinar/event organizer, journalist) -> **LEAD** -> **SUBSTANCE** -> **PEER** -> **SUPPORT**
    (prefer reaction-only for trivial "Super!" comments instead of filler replies) -> **NOISE** (skip).

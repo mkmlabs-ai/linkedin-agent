@@ -73,7 +73,7 @@ def cmd_init(paths: Paths, _: argparse.Namespace) -> int:
 def cmd_status(paths: Paths, _: argparse.Namespace) -> int:
     cfg, store = load_config(paths), Store(paths)
     session = store.session()
-    u = usage(cfg, store.entries(), session)
+    u = usage(cfg, store.entries(), session, intents=store.intents())
     _print_json(
         {
             "mode": cfg.mode,
@@ -92,7 +92,7 @@ def cmd_status(paths: Paths, _: argparse.Namespace) -> int:
 
 def cmd_can(paths: Paths, a: argparse.Namespace) -> int:
     cfg, store = load_config(paths), Store(paths)
-    u = usage(cfg, store.entries(), store.session())
+    u = usage(cfg, store.entries(), store.session(), intents=store.intents())
     if u.allows(a.action):
         print("OK")
         return 0
@@ -142,7 +142,7 @@ def cmd_log(paths: Paths, a: argparse.Namespace) -> int:
     cfg, store = load_config(paths), Store(paths)
     sha = None
     if a.action in OUTBOUND_TEXT_ACTIONS:
-        ok, sha, reason = verify_gated_file(paths, a.text_file)
+        ok, sha, reason = verify_gated_file(paths, a.text_file, expected_kind=a.action)
         if not ok:
             print(f"error: {reason}", file=sys.stderr)
             return 2
@@ -168,6 +168,7 @@ def cmd_log(paths: Paths, a: argparse.Namespace) -> int:
 
 
 def cmd_relation(paths: Paths, a: argparse.Namespace) -> int:
+    cfg = load_config(paths)
     row = record_relation(
         paths,
         author=a.author,
@@ -179,6 +180,7 @@ def cmd_relation(paths: Paths, a: argparse.Namespace) -> int:
         archetype=a.archetype,
         proof_id=a.proof_id,
         note=a.note or "",
+        dry=a.dry or not cfg.live,
     )
     print("RELATION", row["event"], row["author"])
     return 0
@@ -213,7 +215,8 @@ def cmd_session_end(paths: Paths, _: argparse.Namespace) -> int:
     session, rows = store.session(), store.entries()
     started = session.get("started")
     drafts = sum(1 for r in rows if r.get("dry") and started and str(r["ts"]) >= started)
-    _print_json({"session": session, "done": usage(cfg, rows, session).session, "dry_run_drafts": drafts})
+    done = usage(cfg, rows, session, intents=store.intents()).session
+    _print_json({"session": session, "done": done, "dry_run_drafts": drafts})
     return 0
 
 
@@ -304,6 +307,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--archetype")
     p.add_argument("--proof-id")
     p.add_argument("--note")
+    p.add_argument("--dry", action="store_true")
     p.set_defaults(f=cmd_relation)
     p = sp.add_parser("metrics", help="print weekly expert positioning metrics")
     p.add_argument("--days", type=int, default=7)

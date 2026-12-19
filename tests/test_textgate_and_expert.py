@@ -379,3 +379,137 @@ def test_proof_targets_relationships_and_metrics(paths, write_config, capsys):
     assert main(["metrics", "--days", "7"]) == 0
     cli_m = json.loads(capsys.readouterr().out)
     assert cli_m["outcomes"]["podcast_invite"] == 1
+
+
+def test_review_regressions_p1_and_p2(paths, write_config, tmp_path):
+    """Regression suite for all P1/P2 findings from Codex review and GPT-6.3 Astra."""
+    from linkedin_agent import doctor
+
+    # 1. runner.model must be gemini-4-neon-medium
+    with pytest.raises(ConfigError, match=r"runner\.model"):
+        parse_config({"runner": {"claude_bin": "agy", "model": "opus"}})
+
+    # 2. proof.json string "false" must NEVER be coerced to public=True
+    paths.proof.write_text(
+        json.dumps(
+            {
+                "cards": [
+                    {
+                        "id": "bad-bool",
+                        "role": "architekt",
+                        "stage": "production",
+                        "claim": "Poufne 99%",
+                        "date": "2026-12-01",
+                        "source": "wew",
+                        "public": "false",
+                    }
+                ]
+            }
+        )
+    )
+    cards, errs = load_proof_cards(paths)
+    assert cards == [] and any("boolean" in e for e in errs)
+    assert "99%" not in load_proof_numbers(paths)
+
+    # 3. Percent sign preserved: "47" customers must NOT authorize "47%"
+    paths.proof.write_text(
+        json.dumps(
+            {
+                "cards": [
+                    {
+                        "id": "cust-47",
+                        "role": "architekt",
+                        "stage": "production",
+                        "claim": "Obsłużyliśmy 47 klientów",
+                        "date": "2026-12-01",
+                        "source": "crm",
+                        "public": True,
+                    }
+                ]
+            }
+        )
+    )
+    nums = load_proof_numbers(paths)
+    assert "47" in nums and "47%" not in nums
+
+    # 4. verify_gated_file rejects wrong kind (followup SHA cannot be logged as post)
+    f = tmp_path / "f.final.txt"
+    f.write_text("Szkic wiadomości po rozmowie.\n")
+    from linkedin_agent.textgate import sha256_text
+
+    paths.textgate.write_text(
+        json.dumps({"status": "ok", "kind": "followup", "sha256": sha256_text("Szkic wiadomości po rozmowie.")}) + "\n"
+    )
+    ok_post, _, reason_post = verify_gated_file(paths, str(f), expected_kind="post")
+    assert not ok_post and "kind=post" in reason_post
+    ok_fu, _, _ = verify_gated_file(paths, str(f), expected_kind="followup")
+    assert ok_fu
+
+    # 5. Uncommitted post intent reserves daily post slot so crash cannot double-post
+    now = datetime(2026, 12, 21, 9, 0)  # Monday (post day)
+    write_config(mode="live", post_days=["mon"], limits_per_day={"post": 1}, limits_per_session={"post": 1})
+    cfg = load_config(paths)
+    store = Store(paths)
+    store.record_intent("post", "draft", dry=False, now=now)
+    u = usage(cfg, [], {"started": now.isoformat(timespec="seconds")}, now, intents=store.intents())
+    assert not u.allows("post")
+
+    # 6. Stale/empty report on rc=0 triggers Telegram error alert
+    alerts: list[tuple[str, str]] = []
+    r = SessionRunner(
+        paths,
+        cfg,
+        run=lambda *a, **kw: subprocess.CompletedProcess(a[0], 0),
+        run_agent=lambda cmd, **kw: 0,  # writes no report!
+        sleep=lambda s: None,
+        clock=lambda: now,
+        rand=lambda: 0.9,
+        notify_error=lambda c, t, d: alerts.append((t, d)) or True,
+    )
+    assert r("morning", now=True) == 0
+    assert len(alerts) == 1
+
+    # 7. Relationships metrics: dry excluded, duplicates deduped, reply rate <= 1.0
+    store.append(
+        make_row(
+            cfg,
+            {"slot": "morning"},
+            "comment",
+            "https://www.linkedin.com/posts/t1",
+            author="Host A",
+            text="Komentarz",
+            target_tier="A",
+            now=now,
+        )
+    )
+    for _ in range(3):
+        record_relation(
+            paths,
+            author="Host A",
+            profile_url="https://www.linkedin.com/in/host-a/",
+            event="author_replied",
+            tier="A",
+            thread_url="https://www.linkedin.com/posts/t1",
+            comment_id="c1",
+            dry=False,
+            now=now,
+        )
+    record_relation(
+        paths,
+        author="Host B",
+        profile_url="https://www.linkedin.com/in/host-b/",
+        event="podcast_invite",
+        tier="A",
+        dry=True,
+        now=now,
+    )
+    m = compute_metrics(paths, days=7, now=now)
+    assert m["tier_ab_reply_rate"] == 1.0
+    assert m["outcomes"]["author_replied"] == 1
+    assert m["outcomes"]["podcast_invite"] == 0
+
+    # 8. doctor flags unsafe retained legacy limits
+    write_config(limits_per_session={"comment": 8}, limits_per_day={"comment": 22, "like": 55})
+    checks = {c.name: c for c in doctor.run_checks(paths)}
+    assert checks["limits"].ok is False
+

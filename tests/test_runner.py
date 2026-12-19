@@ -157,13 +157,11 @@ def test_claude_command_shape(paths, monkeypatch):
     assert cmd[cmd.index("-p") + 1] == "do it"
 
 
-def test_legacy_claude_command_shape(paths, write_config, monkeypatch):
-    monkeypatch.setattr("linkedin_agent.runner.find_cli", lambda name: None)
-    write_config(runner={"claude_bin": "claude", "model": "claude-sonnet-5-5", "effort": "high"})
-    cmd = claude_command(load_config(paths), "do it")
-    assert cmd[:3] == ["claude", "-p", "do it"]
-    assert cmd[cmd.index("--agent") + 1] == "linkedin-operator"
-    assert cmd[cmd.index("--model") + 1] == "claude-sonnet-5-5"
+def test_non_agy_runner_is_rejected():
+    from linkedin_agent.settings import ConfigError, parse_config
+
+    with pytest.raises(ConfigError, match=r"runner\.claude_bin"):
+        parse_config({"runner": {"claude_bin": "claude", "model": "claude-sonnet-5-5", "effort": "high"}})
 
 
 def test_notify_disabled(paths):

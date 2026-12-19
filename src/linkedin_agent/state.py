@@ -160,18 +160,55 @@ class Usage:
         return self.remaining[action] > 0
 
 
-def usage(cfg: Config, rows: list[dict[str, Any]], session: dict[str, Any], now: datetime | None = None) -> Usage:
+def _merge_unlogged_intents(
+    rows: list[dict[str, Any]],
+    intents: list[dict[str, Any]] | None,
+    *,
+    include_dry: bool,
+) -> list[dict[str, Any]]:
+    """Combine logged rows with uncommitted intents so a crash between Submit
+    and `bin/li log` still consumes quota and prevents duplicate posts."""
+    merged = [r for r in rows if include_dry or not r.get("dry")]
+    if not intents:
+        return merged
+
+    logged_keys = {
+        (r["action"], str(r["ts"])[:10] if r["action"] == "post" else normalize_url(r.get("url") or ""))
+        for r in merged
+    }
+    for intent in intents:
+        if not include_dry and intent.get("dry"):
+            continue
+        key = (
+            intent["action"],
+            str(intent["ts"])[:10] if intent["action"] == "post" else normalize_url(intent.get("url") or ""),
+        )
+        if key not in logged_keys:
+            merged.append(intent)
+            logged_keys.add(key)
+    return merged
+
+
+def usage(
+    cfg: Config,
+    rows: list[dict[str, Any]],
+    session: dict[str, Any],
+    now: datetime | None = None,
+    *,
+    intents: list[dict[str, Any]] | None = None,
+) -> Usage:
     ref = now or datetime.now()
     today_date = ref.date()
     day = today_date.isoformat()
     include_dry = not cfg.live
-    today = counts(rows, day, include_dry=include_dry)
+    effective = _merge_unlogged_intents(rows, intents, include_dry=include_dry)
+    today = counts(effective, day, include_dry=include_dry)
     week_since = now_iso(ref - timedelta(days=7))
-    week = counts(rows, since=week_since, include_dry=include_dry)
+    week = counts(effective, since=week_since, include_dry=include_dry)
     # A session that crosses midnight keeps its count; without a session
     # window, fall back to today's actions.
     started = session.get("started")
-    ses = counts(rows, since=started, include_dry=include_dry) if started else today
+    ses = counts(effective, since=started, include_dry=include_dry) if started else today
     remaining = {
         a: max(
             0,
