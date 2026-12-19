@@ -62,9 +62,12 @@ def test_target_rejects_same_post_under_another_spelling():
 
 
 def test_target_ignores_likes_and_dry_runs():
-    cfg = parse_config({})
+    cfg = parse_config({"mode": "live"})
     rows = [row("like", NOW), row("comment", NOW, dry=True)]
     assert check_target(cfg, rows, "https://www.linkedin.com/posts/a", None, NOW) == (True, "OK")
+    # In dry_run mode, dry rows DO count so dry runs validate limits and dedup.
+    dry_cfg = parse_config({"mode": "dry_run"})
+    assert check_target(dry_cfg, rows, "https://www.linkedin.com/posts/a", None, NOW) == (False, "already engaged")
 
 
 def test_author_cooldown_window():

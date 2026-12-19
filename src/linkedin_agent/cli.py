@@ -5,12 +5,18 @@ status                            mode, today's counters, remaining limits
 can ACTION                        exit 0 if ACTION is within limits
 target URL [--author NAME] [--action comment|reply|like]
                                   exit 0 if URL is new (comment: and author not in cooldown)
-log ACTION --url U [--author A] [--text-file F] [--dry]
+intent ACTION --url U [--author A]
+                                  record pre-publish intent (prevents duplicate on crash)
+finalize --kind K --draft FILE    run mandatory writing gate (copywriting + humanizer + strip)
+log ACTION --url U [--author A] [--text-file F] [--dry] [--archetype X] [--tier T] [--proof-id P]
+relation --author A --profile-url U --event E [...]
+                                  record relationship / outcome event
+metrics [--days 7]                weekly expert positioning & outcome metrics
 pause                             sleep a random human-like pause
 typing-delay                      print a random per-key delay in ms
 session-start SLOT / session-end  mark the session window
 run SLOT [--now]                  one scheduled session (used by launchd)
-doctor [--json]                   check Python, Claude Code, Ego Lite, config, schedule
+doctor [--json]                   check Python, agy, humanizer, strip-watermarks, config, proof, targets
 stop [REASON] / resume            pause or resume all sessions
 schedule on|off|status            install or remove the launchd jobs
 """
@@ -24,17 +30,23 @@ import shutil
 import sys
 import time
 from collections.abc import Sequence
+from pathlib import Path
 
 from . import doctor, scheduler
+from .relationships import RELATION_EVENTS, compute_metrics, record_relation
 from .runner import SessionRunner
-from .settings import ACTIONS, SLOTS, ConfigError, Paths, load_config, project_root
+from .settings import ACTIONS, OUTBOUND_TEXT_ACTIONS, SLOTS, ConfigError, Paths, load_config, project_root
 from .state import Store, check_target, make_row, now_iso, read_text, usage
+from .targets import TIERS, target_tier_for_author
+from .textgate import OUTBOUND_KINDS, finalize_draft, verify_gated_file
 
 TEMPLATES = {
     "config.example.json": "config.json",
     "voice.example.md": "voice.md",
     "topics.example.md": "topics.md",
     "plan.example.md": "plan.md",
+    "proof.example.json": "proof.json",
+    "targets.example.md": "targets.md",
 }
 
 
@@ -46,11 +58,14 @@ def cmd_init(paths: Paths, _: argparse.Namespace) -> int:
     for sub in (paths.data, paths.drafts, paths.reports, paths.logs):
         sub.mkdir(parents=True, exist_ok=True)
     for src, dst in TEMPLATES.items():
+        source = paths.templates / src
+        if not source.exists():
+            continue
         target = paths.data / dst
         if target.exists():
             print(f"keep    {target.relative_to(paths.root)}")
         else:
-            shutil.copyfile(paths.templates / src, target)
+            shutil.copyfile(source, target)
             print(f"created {target.relative_to(paths.root)}")
     return 0
 
@@ -62,9 +77,11 @@ def cmd_status(paths: Paths, _: argparse.Namespace) -> int:
     _print_json(
         {
             "mode": cfg.mode,
+            "language": cfg.language,
             "stop_file": paths.stop.exists(),
             "session": session,
             "today": u.today,
+            "week": u.week,
             "this_session": u.session,
             "remaining_session": u.remaining,
             "post_day": u.post_day,
@@ -82,21 +99,93 @@ def cmd_can(paths: Paths, a: argparse.Namespace) -> int:
     if a.action == "post" and not u.post_day:
         print("LIMIT post: today is not a posting day (config post_days)")
     else:
-        print(f"LIMIT {a.action}: session {u.session[a.action]}, day {u.today[a.action]}")
+        week_count = (u.week or {}).get(a.action, 0)
+        print(f"LIMIT {a.action}: session {u.session[a.action]}, day {u.today[a.action]}, week {week_count}")
     return 1
 
 
 def cmd_target(paths: Paths, a: argparse.Namespace) -> int:
-    ok, reason = check_target(load_config(paths), Store(paths).entries(), a.url, a.author, action=a.action)
+    cfg, store = load_config(paths), Store(paths)
+    tier = target_tier_for_author(paths, a.author)
+    ok, reason = check_target(
+        cfg,
+        store.entries(),
+        a.url,
+        a.author,
+        action=a.action,
+        intents=store.intents(),
+        target_tier=tier,
+    )
     print("OK" if ok else f"SKIP {reason}")
     return 0 if ok else 1
 
 
+def cmd_intent(paths: Paths, a: argparse.Namespace) -> int:
+    cfg, store = load_config(paths), Store(paths)
+    store.record_intent(a.action, a.url, a.author, dry=a.dry or not cfg.live)
+    print("INTENT", a.action)
+    return 0
+
+
+def cmd_finalize(paths: Paths, a: argparse.Namespace) -> int:
+    cfg = load_config(paths)
+    res = finalize_draft(paths, cfg, a.kind, Path(a.draft))
+    if res.rc == 0 and res.final_path:
+        print(res.final_path)
+        print(res.message)
+    else:
+        print(res.message, file=sys.stderr)
+    return res.rc
+
+
 def cmd_log(paths: Paths, a: argparse.Namespace) -> int:
     cfg, store = load_config(paths), Store(paths)
-    row = make_row(cfg, store.session(), a.action, a.url, a.author, read_text(a.text_file), a.dry)
+    sha = None
+    if a.action in OUTBOUND_TEXT_ACTIONS:
+        ok, sha, reason = verify_gated_file(paths, a.text_file)
+        if not ok:
+            print(f"error: {reason}", file=sys.stderr)
+            return 2
+
+    tier = a.tier or target_tier_for_author(paths, a.author)
+    row = make_row(
+        cfg,
+        store.session(),
+        a.action,
+        a.url,
+        a.author,
+        read_text(a.text_file),
+        a.dry,
+        archetype=a.archetype,
+        target_tier=tier,
+        proof_id=a.proof_id,
+        textgate_sha256=sha,
+        engine=cfg.writing.engine if a.action in OUTBOUND_TEXT_ACTIONS else None,
+    )
     store.append(row)
     print("LOGGED", row["action"], "dry" if row["dry"] else "live")
+    return 0
+
+
+def cmd_relation(paths: Paths, a: argparse.Namespace) -> int:
+    row = record_relation(
+        paths,
+        author=a.author,
+        profile_url=a.profile_url,
+        event=a.event,
+        tier=a.tier or target_tier_for_author(paths, a.author),
+        thread_url=a.thread_url,
+        comment_id=a.comment_id,
+        archetype=a.archetype,
+        proof_id=a.proof_id,
+        note=a.note or "",
+    )
+    print("RELATION", row["event"], row["author"])
+    return 0
+
+
+def cmd_metrics(paths: Paths, a: argparse.Namespace) -> int:
+    _print_json(compute_metrics(paths, days=a.days))
     return 0
 
 
@@ -134,9 +223,9 @@ def cmd_doctor(paths: Paths, a: argparse.Namespace) -> int:
         _print_json(doctor.as_dicts(checks))
     else:
         for c in checks:
-            print(f"{'OK ' if c.ok else 'FIX'}  {c.name:<10} {c.detail}")
+            print(f"{'OK ' if c.ok else 'FIX'}  {c.name:<16} {c.detail}")
             if not c.ok and c.fix:
-                print(f"     {'':<10} -> {c.fix}")
+                print(f"     {'':<16} -> {c.fix}")
     return 0 if all(c.ok for c in checks) else 1
 
 
@@ -185,13 +274,40 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--author")
     p.add_argument("--action", choices=("comment", "reply", "like"), default="comment")
     p.set_defaults(f=cmd_target)
+    p = sp.add_parser("intent", help="record pre-publish intent to prevent duplicates on crash")
+    p.add_argument("action", choices=ACTIONS)
+    p.add_argument("--url", required=True)
+    p.add_argument("--author")
+    p.add_argument("--dry", action="store_true")
+    p.set_defaults(f=cmd_intent)
+    p = sp.add_parser("finalize", help="run mandatory writing gate (copywriting + humanizer + strip-watermarks)")
+    p.add_argument("--kind", choices=OUTBOUND_KINDS, required=True)
+    p.add_argument("--draft", required=True)
+    p.set_defaults(f=cmd_finalize)
     p = sp.add_parser("log")
     p.add_argument("action", choices=ACTIONS)
     p.add_argument("--url", required=True)
     p.add_argument("--author")
     p.add_argument("--text-file")
     p.add_argument("--dry", action="store_true")
+    p.add_argument("--archetype")
+    p.add_argument("--tier", choices=TIERS)
+    p.add_argument("--proof-id")
     p.set_defaults(f=cmd_log)
+    p = sp.add_parser("relation", help="record relationship or outcome event")
+    p.add_argument("--author", required=True)
+    p.add_argument("--profile-url", required=True)
+    p.add_argument("--event", choices=RELATION_EVENTS, required=True)
+    p.add_argument("--tier", choices=TIERS)
+    p.add_argument("--thread-url")
+    p.add_argument("--comment-id")
+    p.add_argument("--archetype")
+    p.add_argument("--proof-id")
+    p.add_argument("--note")
+    p.set_defaults(f=cmd_relation)
+    p = sp.add_parser("metrics", help="print weekly expert positioning metrics")
+    p.add_argument("--days", type=int, default=7)
+    p.set_defaults(f=cmd_metrics)
     sp.add_parser("pause").set_defaults(f=cmd_pause)
     sp.add_parser("typing-delay").set_defaults(f=cmd_typing)
     p = sp.add_parser("session-start")
@@ -200,7 +316,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_parser("session-end").set_defaults(f=cmd_session_end)
     p = sp.add_parser("run", help="run one scheduled session")
     p.add_argument("slot", choices=SLOTS)
-    p.add_argument("--now", action="store_true", help="skip the random start delay")
+    p.add_argument("--now", action="store_true", help="skip the random start delay and weekend/skip gates")
     p.set_defaults(f=cmd_run)
     p = sp.add_parser("doctor", help="check that everything needed is installed")
     p.add_argument("--json", action="store_true")
@@ -219,6 +335,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return args.f(Paths(project_root()), args)
-    except (ConfigError, FileNotFoundError, RuntimeError) as exc:
+    except (ConfigError, FileNotFoundError, RuntimeError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

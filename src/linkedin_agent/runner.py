@@ -1,8 +1,9 @@
-"""One scheduled session: guard rails around a headless Claude Code run.
+"""One scheduled session: guard rails around a headless Antigravity (`agy`) run.
 
-Order: STOP file -> random jitter -> STOP again -> exclusive lock -> start the
-browser -> run the operator agent with a hard timeout -> make sure a report
-exists -> render HTML -> optional notification command.
+Order: STOP file -> weekend/random-skip check -> random jitter -> STOP again ->
+exclusive lock -> start the browser -> run the operator agent with a hard
+timeout -> make sure a report exists -> render HTML -> optional notification
+command -> Telegram error alert on any failure.
 """
 
 from __future__ import annotations
@@ -21,11 +22,13 @@ from datetime import datetime
 from pathlib import Path
 from typing import IO
 
+from .notify import send_telegram_error
 from .report import fallback_text, parse_notes, render_html
 from .settings import Config, Paths, find_cli, with_extra_bin_dirs
 from .state import Store, now_iso
 
 TIMEOUT_RC = 124
+_ALERT_PREFIXES = ("checkpoint", "problemy:", "problems:", "humanizer_error")
 
 
 @contextmanager
@@ -142,6 +145,10 @@ def _tail(path: Path, lines: int = 25) -> str:
         return ""
 
 
+def _report_error_lines(report_text: str) -> list[str]:
+    return [ln.strip() for ln in report_text.splitlines() if ln.strip().lower().startswith(_ALERT_PREFIXES)]
+
+
 class SessionRunner:
     def __init__(
         self,
@@ -152,9 +159,13 @@ class SessionRunner:
         run_agent: Callable[..., int] = run_agent,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], datetime] = datetime.now,
+        rand: Callable[[], float] = random.random,
+        notify_error: Callable[[Config, str, str], bool] = send_telegram_error,
     ) -> None:
         self.paths, self.cfg = paths, cfg
         self._run, self._run_agent, self._sleep, self._clock = run, run_agent, sleep, clock
+        self._rand = rand
+        self._notify_error = notify_error
 
     def _log(self, fh: IO[str], msg: str) -> None:
         fh.write(f"{self._clock().isoformat(timespec='seconds')} {msg}\n")
@@ -168,6 +179,12 @@ class SessionRunner:
         with logfile.open("a", encoding="utf-8") as log:
             if self.paths.stop.exists():
                 self._log(log, "STOP file present, skipping")
+                return 0
+            if not now and not self.cfg.is_slot_allowed_on_day(slot, started.date()):
+                self._log(log, f"slot={slot} disabled on weekend (weekend_slots={self.cfg.weekend_slots}), skipping")
+                return 0
+            if not now and self.cfg.session_skip_probability > 0 and self._rand() < self.cfg.session_skip_probability:
+                self._log(log, f"random human-like skip (p={self.cfg.session_skip_probability:.2f})")
                 return 0
             if not now and self.cfg.runner.jitter_minutes:
                 self._sleep(random.uniform(0, self.cfg.runner.jitter_minutes * 60))
@@ -227,8 +244,9 @@ class SessionRunner:
         if stale_or_empty:
             report.write_text(fallback_text(slot, rc, _tail(logfile), self.cfg.language), encoding="utf-8")
 
+        report_text = report.read_text(encoding="utf-8")
         rows = [r for r in Store(self.paths).entries() if str(r["ts"]) >= since]
-        notes = parse_notes(report.read_text(encoding="utf-8"), self.cfg.language)
+        notes = parse_notes(report_text, self.cfg.language)
         html.write_text(render_html(slot, self.cfg.mode, since, rows, notes, self.cfg.language), encoding="utf-8")
 
         subject = f"LinkedIn agent: {slot} {self._clock().strftime('%Y-%m-%d %H:%M')}"
@@ -240,4 +258,11 @@ class SessionRunner:
                     self._log(log, f"notify failed exit={res.returncode}")
             except OSError as exc:
                 self._log(log, f"notify failed: {exc}")
+
+        error_lines = _report_error_lines(report_text)
+        if rc != 0 or error_lines:
+            reason = f"slot={slot}, exit={rc}"
+            details = "\n".join(error_lines) if error_lines else _tail(logfile, 15)
+            self._notify_error(self.cfg, f"Sesja nie powiodła się ({reason})", details or report_text[:800])
+
         return rc

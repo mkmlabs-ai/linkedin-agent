@@ -1,91 +1,54 @@
 ---
 name: li-comment
 description: >-
-  Write comments on other people's LinkedIn posts that read as a person with an
-  opinion, not a bot. Use when the user pastes a post and wants a comment, says
-  "comment on this", "engage with this", "what do I say here", or wants a batch
-  of comments for their engagement round.
+  Write practitioner-expert LinkedIn comments (1-2 tight sentences: mechanism
+  and consequence) that earn replies from podcast hosts, webinar organizers,
+  and B2B founders. Every comment goes through global copywriting + bin/li finalize.
 ---
 
-First read `data/voice.md` and `data/topics.md`: write in that voice, in the language set by `language` in `data/config.json`, and use only proof listed there.
+First read `data/voice.md`, `data/topics.md`, `data/proof.json` (only `public: true`
+cards), and the global `copywriting/SKILL.md`. Match the language of the target
+post (primary market: Polish).
 
 # li-comment
 
-Commenting is the highest-leverage thing on LinkedIn and the easiest to do
-badly. A comment on a post with 400 reactions gets seen by more people than
-most of your own posts. A generic one gets seen by nobody and costs you
-credibility with the author.
+Commenting is the main lever for earning podcast, webinar, and B2B collaboration
+invitations. A comment that exposes a real production mechanism or hidden cost
+makes hosts and founders click the profile. A generic compliment is invisible.
 
 ## Input
 
-The post text, author name and role, either pasted by the user or read from
-the feed by the `linkedin-session` skill in Ego Lite. Never guess what a post
-said: if the text could not be read in full, skip the post.
+The full post text, author name, role, and profile URL read from the feed or
+`data/targets.md`. If the full post cannot be read, skip it.
 
-## The nine comment types
+## Practitioner archetypes (pick by substance, never rotate mechanically)
 
-Pick by what the post actually is. Never default to type 1.
+| archetype | when to use | shape |
+| --- | --- | --- |
+| **brakujacy_warunek** | post is right in theory but breaks in production | name the exact failure mode or operational cost (e.g. duplicate CRM writes on lost response needing an idempotency key, eval cost, model fallback) and its consequence |
+| **z_wdrozenia** | you have a matching `public: true` card in `data/proof.json` | share one concrete production decision, its cost/denominator, and why it applies to the author's point |
+| **rama_decyzyjna** | post debates X vs Y without a clear rule | give a 2-sentence decision boundary showing when X wins and when Y wins |
+| **pytanie_hosta** | post opens a strong topic with an unasked operational angle | ask one sharp question a podcast host would want to ask on air (never "curious to hear") |
+| **korekta_mitu** | post states a factual or architectural misconception | concede the valid premise first, then state the precise mechanism briefly and calmly |
 
-| # | type | when | shape |
-| --- | --- | --- | --- |
-| 1 | **Add a datum** | post makes a claim you can support with a number | "We saw the same thing: 40% of our..." |
-| 2 | **Add the missing case** | post is right but incomplete | "This holds until {condition}. Then..." |
-| 3 | **Respectful disagree** | you genuinely think it is wrong | name the agreement first, then the fork |
-| 4 | **Extend one line** | one sentence in the post is the good one | quote it, then build on it |
-| 5 | **Ask the real question** | post skipped the hard part | one question, specific, no "curious to hear" |
-| 6 | **The receipt** | you have done the thing they described | what happened, in two sentences |
-| 7 | **The correction** | there is a factual error | be right, be brief, be kind, be sure |
-| 8 | **The reframe** | the post has the right facts and the wrong frame | "Another way to read this:" |
-| 9 | **The one-liner** | the post needs nothing, you want presence | under 12 words, must be funny or true |
+## Strict rules
 
-## Rules
+- **1 to 2 tight sentences** (at most 3 if a production mechanism truly needs it; max 650 chars).
+- **Mechanism + consequence tied directly to the author's thesis.** Do not restate the post.
+- **No forced author first name** and no praise openers ("Świetny post", "Super wpis", "Great post", "Zgadzam się w 100%").
+- **No emoji openers, no hashtags, no links.**
+- **Zero pitch, zero CTA, zero mention of MKM Labs** in comments under other people's posts (the company works through the profile, never through comment spam).
+- **Zero invented numbers or stories.** Only cite figures, dates, or case studies that exist verbatim in a `public: true` card in `data/proof.json`. Without a matching card, write strictly conditional mechanism/effect analysis.
+- **Zero em-dashes (`—`), en-dashes (`–`), or `" - "` pauses.**
 
-- **2 to 4 sentences.** Longer reads as a hijack. Shorter reads as filler.
-- **Never open with "Great post"**, "Love this", "So true", "Couldn't agree
-  more", "This resonates", or the author's first name followed by an
-  exclamation mark. All six are invisible.
-- **No emoji openers.** No 🔥 or 👏 as a first character.
-- **Never restate the post.** The author knows what they wrote and so does
-  everyone reading.
-- **One idea.** A comment with two points reads as a blog attempt.
-- **Say the specific thing.** If the comment could sit under any post on the
-  topic, it is not a comment, it is noise.
-- **Disagreement is allowed and works**, but the agreement has to come first
-  and be real.
+## Finalization (mandatory)
 
-## Output
+Never use local `li-human` as the publish gate. Save every comment draft to
+`data/drafts/<ts>-comment-<author-slug>.md` and run:
 
-Give **two options of different types**, labelled, plus a one-line reason for
-the one you would post. Run both through `/li-human` first - a comment with an
-em dash in it is more obviously machine-written than a post, because comments
-are short and people read them closely.
-
-```
-COMMENT OPTIONS  (on @author's post about hiring)
-
-[6 · Receipt]
-We tried the no-resume version of this for 3 hires last year. Two were the
-best hires we made. The third was a disaster, and the difference was whether
-they had done the actual job before, not how they interviewed.
-
-[3 · Respectful disagree]
-Agree on the signal problem. But the fix that worked for us was not removing
-the resume, it was giving every candidate the same 90-minute paid task. Same
-outcome, far less argument internally.
-
-Post the first. It is your own data and it concedes a failure, which is the
-part people reply to.
+```bash
+bin/li finalize --kind comment --draft data/drafts/<ts>-comment-<author-slug>.md
 ```
 
-## Batch mode
-
-For an engagement round, take the 5-10 posts collected by `linkedin-session`,
-return one comment each in a single block, and keep a running
-note of who they have already commented on this week in
-`data/log.jsonl` (via `bin/li log`). Commenting on the same three people every day is
-visible and it looks like what it is.
-
-## Publishing
-
-This skill writes the comment. Publishing, limits and logging belong to the
-`linkedin-session` skill.
+Publish ONLY the exact contents of `<draft>.final.txt` and log with
+`--archetype <archetype>` (and `--proof-id <id>` if a proof card was used).

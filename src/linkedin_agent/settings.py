@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 ACTIONS = ("comment", "like", "reply", "post")
+OUTBOUND_TEXT_ACTIONS = ("post", "comment", "reply")
 SLOTS = ("morning", "midday", "evening")
 MODES = ("dry_run", "live")
 SLOT_TASKS = ("post", "comments", "reactions", "replies")
@@ -25,37 +26,64 @@ WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
 DEFAULTS: dict[str, Any] = {
     "mode": "dry_run",
-    "language": "en",
+    "language": "pl",
     "ego_task_space": "linkedin-agent",
     "slots": {
         "morning": ["post", "comments", "reactions", "replies"],
         "midday": ["comments", "reactions", "replies"],
         "evening": ["replies", "comments", "reactions"],
     },
-    "limits_per_session": {"comment": 8, "like": 20, "reply": 15, "post": 1},
-    "limits_per_day": {"comment": 22, "like": 55, "reply": 40, "post": 1},
+    "weekend_slots": ["morning"],
+    "session_skip_probability": 0.15,
+    "limits_per_session": {"comment": 6, "like": 15, "reply": 15, "post": 1},
+    "limits_per_day": {"comment": 12, "like": 30, "reply": 40, "post": 1},
+    "limits_per_week": {"comment": 60, "like": 150, "reply": 200, "post": 4},
     "author_cooldown_days": 5,
-    "post_days": list(WEEKDAYS),
+    "target_author_cooldown_days": 3,
+    "post_days": ["mon", "wed", "fri"],
     "pause_seconds": {"min": 45, "max": 190},
     "typing_delay_ms": {"min": 35, "max": 110},
-    "feed_search_queries": ["AI", "AI agents", "automation"],
-    "min_post_reactions_to_comment": 0,
-    "max_post_age_hours": 168,
+    "feed_search_queries": [
+        "agenci AI",
+        "automatyzacja AI w firmie",
+        "wdrożenie AI",
+        "LLM na produkcji",
+    ],
+    "opportunity_queries": [
+        "szukamy gości podcast AI",
+        "call for speakers AI",
+        "webinar AI biznes",
+        "panel AI prelegenci",
+    ],
+    "min_post_reactions_to_comment": 10,
+    "max_post_age_hours": 36,
     "runner": {
         "claude_bin": "agy",
         "agent": "linkedin-operator",
         "model": "gemini-4-neon-medium",
         "effort": "medium",
-        "timeout_minutes": 90,
+        "timeout_minutes": 120,
         "jitter_minutes": 35,
         "browser_app": "/Applications/ego lite.app",
         "browser_process": "ego lite",
+    },
+    "writing": {
+        "engine": "gemini",
+        "humanizer_bin": "/usr/local/bin/humanizer",
+        "humanizer_host": None,
+        "strip_bin": "/home/ubuntu/orca/projects/BRAIN/claude/skills/copywriting/scripts/strip-watermarks.py",
+        "copywriting_skill": "/home/ubuntu/orca/projects/BRAIN/claude/skills/copywriting/SKILL.md",
+        "humanizer_timeout_s": 600,
     },
     "schedule": {
         "label_prefix": "com.mkmlabs.linkedin-agent",
         "times": {"morning": "08:05", "midday": "12:35", "evening": "18:15"},
     },
-    "notify": {"command": None},
+    "notify": {
+        "command": None,
+        "telegram_on_error": True,
+        "telegram_env_file": "~/.config/mkm/secrets.env",
+    },
 }
 
 _TIME_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
@@ -107,6 +135,30 @@ class Paths:
         return self.data / "log.jsonl"
 
     @property
+    def intents(self) -> Path:
+        return self.data / "intents.jsonl"
+
+    @property
+    def textgate(self) -> Path:
+        return self.data / "textgate.jsonl"
+
+    @property
+    def proof(self) -> Path:
+        return self.data / "proof.json"
+
+    @property
+    def targets(self) -> Path:
+        return self.data / "targets.md"
+
+    @property
+    def relationships(self) -> Path:
+        return self.data / "relationships.jsonl"
+
+    @property
+    def inbound(self) -> Path:
+        return self.data / "inbound.jsonl"
+
+    @property
     def session(self) -> Path:
         return self.data / "session.json"
 
@@ -150,20 +202,37 @@ class Runner:
 
 
 @dataclass(frozen=True)
+class Writing:
+    engine: str
+    humanizer_bin: str
+    humanizer_host: str | None
+    strip_bin: str
+    copywriting_skill: str
+    humanizer_timeout_s: float
+
+
+@dataclass(frozen=True)
 class Config:
     mode: str
     language: str
     slots: dict[str, list[str]]
+    weekend_slots: tuple[str, ...]
+    session_skip_probability: float
     limits_per_session: dict[str, int]
     limits_per_day: dict[str, int]
+    limits_per_week: dict[str, int]
     author_cooldown_days: int
+    target_author_cooldown_days: int
     post_days: tuple[str, ...]
     pause_seconds: Range
     typing_delay_ms: Range
     runner: Runner
+    writing: Writing
     schedule_times: dict[str, tuple[int, int]]
     label_prefix: str
     notify_command: list[str] | None
+    telegram_on_error: bool
+    telegram_env_file: str
     raw: dict[str, Any]
 
     @property
@@ -172,6 +241,11 @@ class Config:
 
     def is_post_day(self, day: date) -> bool:
         return WEEKDAYS[day.weekday()] in self.post_days
+
+    def is_slot_allowed_on_day(self, slot: str, day: date) -> bool:
+        if day.weekday() >= 5:  # Saturday / Sunday
+            return slot in self.weekend_slots
+        return slot in self.slots
 
 
 def _merge(base: dict[str, Any], over: dict[str, Any]) -> dict[str, Any]:
@@ -219,6 +293,14 @@ def parse_config(data: dict[str, Any]) -> Config:
         if bad:
             raise ConfigError(f"slots.{slot}: unknown tasks {bad}")
 
+    weekend_slots = raw["weekend_slots"]
+    if not isinstance(weekend_slots, list) or any(s not in SLOTS for s in weekend_slots):
+        raise ConfigError(f"weekend_slots: must be a list of {SLOTS}")
+
+    skip_prob = raw["session_skip_probability"]
+    if isinstance(skip_prob, bool) or not isinstance(skip_prob, (int, float)) or not (0.0 <= float(skip_prob) <= 1.0):
+        raise ConfigError("session_skip_probability: must be a float between 0 and 1")
+
     # The user's own schedule replaces the default one instead of merging
     # into it, so leaving a slot out really means "no session at that time".
     user_times = (data.get("schedule") or {}).get("times")
@@ -234,18 +316,25 @@ def parse_config(data: dict[str, Any]) -> Config:
         times[slot] = (int(m.group(1)), int(m.group(2)))
 
     cooldown = raw["author_cooldown_days"]
-    if not isinstance(cooldown, int) or cooldown < 0:
+    if isinstance(cooldown, bool) or not isinstance(cooldown, int) or cooldown < 0:
         raise ConfigError("author_cooldown_days: must be a non-negative integer")
+
+    target_cooldown = raw["target_author_cooldown_days"]
+    if isinstance(target_cooldown, bool) or not isinstance(target_cooldown, int) or target_cooldown < 0:
+        raise ConfigError("target_author_cooldown_days: must be a non-negative integer")
 
     post_days = raw["post_days"]
     if not isinstance(post_days, list) or any(d not in WEEKDAYS for d in post_days):
         raise ConfigError(f"post_days: must be a list of {WEEKDAYS}")
 
-    command = raw["notify"].get("command")
+    notify = raw["notify"]
+    command = notify.get("command")
     if command is not None and (
         not isinstance(command, list) or not command or not all(isinstance(a, str) for a in command)
     ):
         raise ConfigError("notify.command: must be null or a non-empty list of strings")
+    telegram_on_error = bool(notify.get("telegram_on_error", True))
+    telegram_env_file = str(notify.get("telegram_env_file") or "~/.config/mkm/secrets.env")
 
     r = raw["runner"]
     runner = Runner(
@@ -261,20 +350,42 @@ def parse_config(data: dict[str, Any]) -> Config:
     if runner.timeout_minutes <= 0 or runner.jitter_minutes < 0:
         raise ConfigError("runner: timeout_minutes must be > 0 and jitter_minutes >= 0")
 
+    w = raw["writing"]
+    engine = str(w["engine"])
+    if engine != "gemini":
+        raise ConfigError(f"writing.engine: must be 'gemini' (agy / Gemini 4 Neon Medium only), got {engine!r}")
+    writing = Writing(
+        engine=engine,
+        humanizer_bin=str(w["humanizer_bin"]),
+        humanizer_host=str(w["humanizer_host"]) if w.get("humanizer_host") else None,
+        strip_bin=str(w["strip_bin"]),
+        copywriting_skill=str(w["copywriting_skill"]),
+        humanizer_timeout_s=float(w["humanizer_timeout_s"]),
+    )
+    if writing.humanizer_timeout_s <= 0:
+        raise ConfigError("writing.humanizer_timeout_s: must be > 0")
+
     return Config(
         mode=raw["mode"],
         language=str(raw["language"]),
         slots=slots,
+        weekend_slots=tuple(weekend_slots),
+        session_skip_probability=float(skip_prob),
         limits_per_session=_limits(raw, "limits_per_session"),
         limits_per_day=_limits(raw, "limits_per_day"),
+        limits_per_week=_limits(raw, "limits_per_week"),
         author_cooldown_days=cooldown,
+        target_author_cooldown_days=target_cooldown,
         post_days=tuple(post_days),
         pause_seconds=_range(raw, "pause_seconds"),
         typing_delay_ms=_range(raw, "typing_delay_ms"),
         runner=runner,
+        writing=writing,
         schedule_times=times,
         label_prefix=str(raw["schedule"]["label_prefix"]),
         notify_command=command,
+        telegram_on_error=telegram_on_error,
+        telegram_env_file=telegram_env_file,
         raw=raw,
     )
 

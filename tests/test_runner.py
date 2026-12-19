@@ -50,6 +50,7 @@ def _no_real_claude(monkeypatch):
 
 
 def runner(paths, fake, **kw):
+    kw.setdefault("notify_error", lambda cfg, title, details: False)
     return SessionRunner(
         paths, load_config(paths), run=fake, run_agent=fake.agent, sleep=lambda s: None, clock=lambda: NOW, **kw
     )
@@ -106,13 +107,13 @@ def test_agent_report_is_used_and_html_lists_this_runs_actions(paths):
 
 def test_timeout_writes_fallback_report(paths):
     def claude(cmd, **kw):
-        assert kw["timeout"] == 90 * 60
+        assert kw["timeout"] == 120 * 60
         raise subprocess.TimeoutExpired(cmd, kw["timeout"])
 
     assert runner(paths, FakeRun(paths, claude))("evening", now=True) == TIMEOUT_RC
     report = (paths.reports / "2026-10-30-evening.txt").read_text()
     assert report.startswith(f"Slot evening | exit {TIMEOUT_RC}")
-    assert "timeout after 90 min" in report
+    assert "timeout after 120 min" in report
 
 
 def test_stale_report_from_earlier_run_is_replaced(paths):

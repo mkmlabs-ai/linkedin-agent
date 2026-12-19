@@ -1,0 +1,18 @@
+{
+  "cards": [
+    {
+      "id": "example-card-01",
+      "role": "Właściciel / architekt wdrożenia",
+      "stage": "production",
+      "claim": "Przykładowa karta dowodu: uzupełnij prawdziwym wdrożeniem i zmień public na true dopiero po weryfikacji.",
+      "number": "",
+      "denominator": "",
+      "failure_or_cost": "Co się zepsuło lub jaki był realny koszt utrzymania",
+      "alternative": "Dlaczego odrzucono inne podejście",
+      "date": "2026-01-01",
+      "source": "własne logi / raport wdrożenia",
+      "public": false,
+      "topics": ["agenci AI", "automatyzacja"]
+    }
+  ]
+}

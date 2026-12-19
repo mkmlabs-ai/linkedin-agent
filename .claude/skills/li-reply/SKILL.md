@@ -1,79 +1,45 @@
 ---
 name: li-reply
 description: >-
-  Handle the replies under the user's own LinkedIn posts - draft answers to
-  every comment, sorted by which ones are worth answering. Use when the user
-  pastes the comments on their post, says "reply to these", "handle my
-  comments", "someone said X on my post", or is dealing with a critic or a
-  lead in the comments.
+  Triage and write replies under the owner's LinkedIn posts and comments,
+  prioritizing podcast/webinar/media contacts and B2B leads. Every reply goes
+  through global copywriting + bin/li finalize.
 ---
 
-First read `data/voice.md` and `data/topics.md`: write in that voice, in the language set by `language` in `data/config.json`, and use only proof listed there.
+First read `data/voice.md`, `data/topics.md`, `data/proof.json` (`public: true`),
+`data/targets.md`, and the global `copywriting/SKILL.md`.
 
 # li-reply
 
-The reply thread under your own post is where reach is actually decided. Every
-reply is a second engagement event on the post, and the first hour of replies
-does most of the work. But the value is not equal across comments, so this
-skill sorts before it writes.
+The reply thread under your own posts is where podcast invitations, webinar
+slots, and B2B partnerships actually start. Triage strictly by value before writing.
 
-## Input
-
-The comments with names and roles, pasted by the user or read from the thread
-by the `linkedin-session` skill in Ego Lite.
-
-## Triage first
-
-Sort every comment into one of five buckets and say the count out loud:
+## Triage order (strict priority)
 
 | bucket | what it is | what it gets |
 | --- | --- | --- |
-| **LEAD** | someone describing the problem you solve | a real answer + a soft open door |
-| **SUBSTANCE** | adds data, disagrees, extends | the longest reply on the thread |
-| **PEER** | a name worth being seen next to | a reply that gives them something |
-| **SUPPORT** | "great post", 🔥, a tag | a like, and a 3-8 word reply at most |
-| **NOISE** | pitch, spam, bad faith | nothing, or one line and out |
+| **MEDIA/EVENT** | podcast host/producer, webinar or conference organizer, journalist, newsletter editor, or Tier A/B contact | always first: concrete substantive public answer + natural opening for a deeper conversation (no link, no pitch) + prepare an approval-only follow-up draft if they show interest |
+| **LEAD** | founder/decision-maker describing a real AI/automation problem | complete practical answer in public + one calm open-door sentence |
+| **SUBSTANCE** | adds production data, challenges a premise, or extends the architecture | thoughtful, concise practitioner response (concede true part first if disagreeing) |
+| **PEER** | fellow practitioner or builder worth being seen next to | short, sharp exchange that adds one concrete detail |
+| **SUPPORT** | "Super post", "Świetne", emoji-only, tag | prefer a **Like reaction only** (skip unnecessary filler replies that burn humanizer calls) |
+| **NOISE** | pitch, spam, bad faith | ignore completely (replying gives it reach) |
 
-Then write in that order, and stop writing when the value stops.
+## Rules
 
-## How to reply
+- Answer the actual question in public. Never gate basic answers behind "napisz na DM".
+- Match their length (max 550 chars). Do not force their first name with an exclamation mark.
+- Never invent numbers or cases outside `data/proof.json` (`public: true`).
+- Zero hashtags, zero em-dashes (`—`), zero en-dashes (`–`), zero `" - "` pauses.
 
-- **Answer the actual question.** If someone asks how, tell them how, in the
-  reply. Do not send them to a DM to hear the answer they could have had.
-- **Use their name once**, at the start, and never with an exclamation mark.
-- **Match their length.** A two-line comment does not get a six-line reply.
-- **To a critic:** concede the true part first, in their words, then hold the
-  line on the part you believe. Never delete, never get defensive, never reply
-  twice on the same thread.
-- **To a lead:** answer fully in public. The open door is one sentence at the
-  end, and it is an offer of help, not a pitch. Public value is what makes the
-  next person DM you.
-- **To a pitch in your comments:** ignore it. Replying gives it reach.
+## Mandatory draft + gate
 
-## Output
+Every written reply MUST be saved to `data/drafts/<ts>-reply-<author-slug>.md`,
+finalized via:
 
-One block, grouped by bucket, each reply copy-ready and already humanized:
-
-```
-REPLIES  ·  17 comments  ·  1 LEAD, 3 SUBSTANCE, 4 PEER, 8 SUPPORT, 1 NOISE
-
-LEAD
-@Sarah Chen - "we have the same problem with proposals"
-> The part that fixed it for us was pulling the pricing table out of the doc
-> entirely and sending it as its own page. Cut a whole review round. Happy to
-> send you the template if it is useful.
-
-SUBSTANCE
-@Marcus Webb - disagrees on cadence
-> Fair, and 4x a week only worked because I had 8 months of posts behind it.
-> From a standing start I would do what you said.
-
-SUPPORT  (like these, reply to the first three)
-@... "This is great" -> Thanks Dan.
-...
-
-NOISE  (1)
-Skipped: an agency pitch. Replying gives it reach.
+```bash
+bin/li finalize --kind reply --draft data/drafts/<ts>-reply-<author-slug>.md
 ```
 
-Then `linkedin-session` publishes the replies in the order above.
+published verbatim from `<draft>.final.txt`, and logged via
+`bin/li log reply --url <url> --author "<name>" --text-file <final>`.

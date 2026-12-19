@@ -1,8 +1,12 @@
-"""Action log, session state and rate limits.
+"""Action log, pre-publish intents, session state and rate limits.
 
-Every public action is one JSON line in ``data/log.jsonl``. Limits and
-duplicate checks are computed from that log only, so it stays the single
-source of truth. Dry-run rows never count against limits.
+Every public action is one JSON line in ``data/log.jsonl``. Pre-publish intents
+live in ``data/intents.jsonl`` so a crash between Submit and ``bin/li log``
+never causes a duplicate comment on the same post.
+
+In ``live`` mode, dry-run rows never count against limits. In ``dry_run`` mode,
+dry-run rows DO count against session/day/week limits and cooldowns so a dry
+run genuinely validates real behavior before switching to live.
 """
 
 from __future__ import annotations
@@ -54,31 +58,59 @@ def normalize_author(name: str | None) -> str:
     return " ".join((name or "").split()).casefold()
 
 
+def _read_jsonl_rows(path: Path) -> list[dict[str, Any]]:
+    if not path.exists():
+        return []
+    rows = []
+    with path.open(encoding="utf-8") as fh:
+        for lineno, line in enumerate(fh, 1):
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                print(f"warning: {path}:{lineno} is not valid JSON, skipped", file=sys.stderr)
+                continue
+            if isinstance(row, dict) and "ts" in row and "action" in row:
+                rows.append(row)
+    return rows
+
+
 @dataclass(frozen=True)
 class Store:
     paths: Paths
 
     def entries(self) -> list[dict[str, Any]]:
-        if not self.paths.log.exists():
-            return []
-        rows = []
-        with self.paths.log.open(encoding="utf-8") as fh:
-            for lineno, line in enumerate(fh, 1):
-                if not line.strip():
-                    continue
-                try:
-                    row = json.loads(line)
-                except json.JSONDecodeError:
-                    print(f"warning: {self.paths.log}:{lineno} is not valid JSON, skipped", file=sys.stderr)
-                    continue
-                if isinstance(row, dict) and "ts" in row and "action" in row:
-                    rows.append(row)
-        return rows
+        return _read_jsonl_rows(self.paths.log)
+
+    def intents(self) -> list[dict[str, Any]]:
+        return _read_jsonl_rows(self.paths.intents)
 
     def append(self, row: dict[str, Any]) -> None:
         self.paths.data.mkdir(parents=True, exist_ok=True)
         with self.paths.log.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+    def record_intent(
+        self,
+        action: str,
+        url: str,
+        author: str | None = None,
+        *,
+        dry: bool = False,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        row = {
+            "ts": now_iso(now),
+            "action": action,
+            "url": url,
+            "author": author,
+            "dry": dry,
+        }
+        self.paths.data.mkdir(parents=True, exist_ok=True)
+        with self.paths.intents.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+        return row
 
     def session(self) -> dict[str, Any]:
         try:
@@ -96,11 +128,17 @@ class Store:
         return session
 
 
-def counts(rows: list[dict[str, Any]], day: str | None = None, since: str | None = None) -> dict[str, int]:
-    """Live actions per type, filtered to ``day`` (YYYY-MM-DD) and/or from ``since`` on."""
+def counts(
+    rows: list[dict[str, Any]],
+    day: str | None = None,
+    since: str | None = None,
+    *,
+    include_dry: bool = False,
+) -> dict[str, int]:
+    """Actions per type, filtered to ``day`` (YYYY-MM-DD) and/or from ``since`` on."""
     out = dict.fromkeys(ACTIONS, 0)
     for r in rows:
-        if r.get("dry") or r["action"] not in out:
+        if (not include_dry and r.get("dry")) or r["action"] not in out:
             continue
         ts = str(r["ts"])
         if (day is None or ts[:10] == day) and (since is None or ts >= since):
@@ -113,8 +151,8 @@ class Usage:
     today: dict[str, int]
     session: dict[str, int]
     remaining: dict[str, int]
-
     post_day: bool = True
+    week: dict[str, int] | None = None
 
     def allows(self, action: str) -> bool:
         if action == "post" and not self.post_day:
@@ -123,15 +161,29 @@ class Usage:
 
 
 def usage(cfg: Config, rows: list[dict[str, Any]], session: dict[str, Any], now: datetime | None = None) -> Usage:
-    today_date = (now or datetime.now()).date()
+    ref = now or datetime.now()
+    today_date = ref.date()
     day = today_date.isoformat()
-    today = counts(rows, day)
+    include_dry = not cfg.live
+    today = counts(rows, day, include_dry=include_dry)
+    week_since = now_iso(ref - timedelta(days=7))
+    week = counts(rows, since=week_since, include_dry=include_dry)
     # A session that crosses midnight keeps its count; without a session
     # window, fall back to today's actions.
     started = session.get("started")
-    ses = counts(rows, since=started) if started else today
-    remaining = {a: max(0, min(cfg.limits_per_session[a] - ses[a], cfg.limits_per_day[a] - today[a])) for a in ACTIONS}
-    return Usage(today, ses, remaining, cfg.is_post_day(today_date))
+    ses = counts(rows, since=started, include_dry=include_dry) if started else today
+    remaining = {
+        a: max(
+            0,
+            min(
+                cfg.limits_per_session[a] - ses[a],
+                cfg.limits_per_day[a] - today[a],
+                cfg.limits_per_week[a] - week[a],
+            ),
+        )
+        for a in ACTIONS
+    }
+    return Usage(today, ses, remaining, cfg.is_post_day(today_date), week=week)
 
 
 def check_target(
@@ -141,20 +193,34 @@ def check_target(
     author: str | None,
     now: datetime | None = None,
     action: str = "comment",
+    *,
+    intents: list[dict[str, Any]] | None = None,
+    target_tier: str | None = None,
 ) -> tuple[bool, str]:
-    """Return (ok, reason). A target is refused when we already did this kind
-    of thing on that URL. The author cooldown limits new comments only: it must
-    not stop a reply to someone who answered the owner, or a reaction."""
-    live = [r for r in rows if not r.get("dry")]
+    """Return (ok, reason). A target is refused when we already did (or recorded
+    a pre-publish intent for) this kind of thing on that URL. The author
+    cooldown limits new comments only: it must not stop a reply to someone who
+    answered the owner, or a reaction."""
+    include_dry = not cfg.live
+    relevant = [r for r in rows if include_dry or not r.get("dry")]
+    if intents:
+        relevant.extend(i for i in intents if include_dry or not i.get("dry"))
+
     key = normalize_url(url)
     same_kind = ("like",) if action == "like" else ENGAGEMENTS
-    if any(r["action"] in same_kind and normalize_url(r.get("url") or "") == key for r in live):
+    if any(r["action"] in same_kind and normalize_url(r.get("url") or "") == key for r in relevant):
         return False, "already engaged"
     name = normalize_author(author)
     if name and action == "comment":
-        cut = now_iso((now or datetime.now()) - timedelta(days=cfg.author_cooldown_days))
+        cooldown_days = (
+            cfg.target_author_cooldown_days
+            if target_tier and target_tier.upper() in ("A", "B")
+            else cfg.author_cooldown_days
+        )
+        cut = now_iso((now or datetime.now()) - timedelta(days=cooldown_days))
         if any(
-            r["action"] == "comment" and normalize_author(r.get("author")) == name and str(r["ts"]) >= cut for r in live
+            r["action"] == "comment" and normalize_author(r.get("author")) == name and str(r["ts"]) >= cut
+            for r in relevant
         ):
             return False, "author cooldown"
     return True, "OK"
@@ -169,8 +235,14 @@ def make_row(
     text: str = "",
     dry: bool = False,
     now: datetime | None = None,
+    *,
+    archetype: str | None = None,
+    target_tier: str | None = None,
+    proof_id: str | None = None,
+    textgate_sha256: str | None = None,
+    engine: str | None = None,
 ) -> dict[str, Any]:
-    return {
+    row: dict[str, Any] = {
         "ts": now_iso(now),
         "action": action,
         "url": url,
@@ -179,6 +251,17 @@ def make_row(
         "dry": dry or not cfg.live,
         "slot": session.get("slot"),
     }
+    if archetype:
+        row["archetype"] = archetype
+    if target_tier:
+        row["target_tier"] = target_tier
+    if proof_id:
+        row["proof_id"] = proof_id
+    if textgate_sha256:
+        row["textgate_sha256"] = textgate_sha256
+    if engine:
+        row["engine"] = engine
+    return row
 
 
 def read_text(path: str | None) -> str:

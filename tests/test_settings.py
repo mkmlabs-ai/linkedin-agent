@@ -17,7 +17,7 @@ def test_defaults_fill_missing_keys():
     cfg = parse_config({"mode": "live"})
     assert cfg.live
     assert cfg.limits_per_day["post"] == 1
-    assert cfg.runner.timeout_minutes == 90
+    assert cfg.runner.timeout_minutes == 120
 
 
 @pytest.mark.parametrize(
@@ -54,7 +54,7 @@ def test_broken_json_is_reported(paths):
 def test_partial_nested_override_keeps_other_keys(paths):
     paths.config.write_text(json.dumps({"limits_per_day": {"comment": 3}}))
     cfg = load_config(paths)
-    assert cfg.limits_per_day == {"comment": 3, "like": 55, "reply": 40, "post": 1}
+    assert cfg.limits_per_day == {"comment": 3, "like": 30, "reply": 40, "post": 1}
 
 
 def test_user_schedule_replaces_default_slots():

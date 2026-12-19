@@ -8,7 +8,9 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from . import scheduler
+from .proof import load_proof_cards
 from .settings import ConfigError, Paths, find_cli, load_config
+from .targets import load_targets
 
 
 @dataclass(frozen=True)
@@ -51,15 +53,70 @@ def run_checks(paths: Paths) -> list[Check]:
         ),
     ]
 
-    agy = find_cli("agy")
+    try:
+        cfg = load_config(paths)
+        checks.append(
+            Check(
+                "config",
+                True,
+                f"mode={cfg.mode}, language={cfg.language}, bin={cfg.runner.claude_bin}, model={cfg.runner.model}",
+            )
+        )
+    except ConfigError as exc:
+        cfg = None
+        checks.append(Check("config", False, str(exc), "Run `bin/li init`, then the setup wizard."))
+
+    runner_bin_name = cfg.runner.claude_bin if cfg else "agy"
+    runner_bin = find_cli(runner_bin_name)
+    runner_detail = (
+        f"{runner_bin_name}: {_version(runner_bin) or runner_bin}" if runner_bin else f"{runner_bin_name} not found"
+    )
     checks.append(
         Check(
-            "agy",
-            bool(agy),
-            _version(agy) if agy else "not found",
-            "Install Antigravity CLI (`agy`) and ensure ~/.local/bin is on PATH.",
+            "runner_cli",
+            bool(runner_bin),
+            runner_detail,
+            f"Install `{runner_bin_name}` and ensure ~/.local/bin is on PATH.",
         )
     )
+
+    if cfg:
+        w = cfg.writing
+        if w.humanizer_host:
+            humanizer_ok = True
+            humanizer_detail = f"ssh:{w.humanizer_host} {w.humanizer_bin} --engine {w.engine}"
+        else:
+            hp = Path(w.humanizer_bin)
+            humanizer_ok = hp.exists()
+            humanizer_detail = f"{hp} (--engine {w.engine})" if humanizer_ok else f"not found: {hp}"
+        checks.append(
+            Check(
+                "humanizer",
+                humanizer_ok,
+                humanizer_detail,
+                "Install global /usr/local/bin/humanizer or configure writing.humanizer_host.",
+            )
+        )
+
+        sp = Path(w.strip_bin)
+        checks.append(
+            Check(
+                "strip_watermarks",
+                sp.exists(),
+                str(sp) if sp.exists() else f"not found: {sp}",
+                "Set writing.strip_bin to BRAIN/claude/skills/copywriting/scripts/strip-watermarks.py.",
+            )
+        )
+
+        cp = Path(w.copywriting_skill)
+        checks.append(
+            Check(
+                "copywriting",
+                cp.exists(),
+                str(cp) if cp.exists() else f"not found: {cp}",
+                "Set writing.copywriting_skill to BRAIN/claude/skills/copywriting/SKILL.md.",
+            )
+        )
 
     ego = find_cli("ego-browser")
     app = next(
@@ -75,13 +132,6 @@ def run_checks(paths: Paths) -> list[Check]:
         )
     )
 
-    try:
-        cfg = load_config(paths)
-        checks.append(Check("config", True, f"mode={cfg.mode}, language={cfg.language}"))
-    except ConfigError as exc:
-        cfg = None
-        checks.append(Check("config", False, str(exc), "Run `bin/li init`, then the setup wizard."))
-
     for name, template in (("voice.md", "voice.example.md"), ("topics.md", "topics.example.md")):
         empty = _is_template(paths, name, template)
         checks.append(
@@ -92,6 +142,29 @@ def run_checks(paths: Paths) -> list[Check]:
                 f"Fill in data/{name} (the setup wizard does it for you).",
             )
         )
+
+    proof_cards, proof_errors = load_proof_cards(paths)
+    public_cards = [c for c in proof_cards if c.public]
+    checks.append(
+        Check(
+            "proof.json",
+            not proof_errors and len(public_cards) > 0,
+            f"errors: {'; '.join(proof_errors)}"
+            if proof_errors
+            else f"{len(public_cards)} public cards ({len(proof_cards)} total)",
+            "Add at least one verified public: true proof card in data/proof.json.",
+        )
+    )
+
+    targets = load_targets(paths)
+    checks.append(
+        Check(
+            "targets.md",
+            len(targets) > 0,
+            f"{len(targets)} target profiles" if targets else "no target profiles configured",
+            "Fill in Tier A/B/C/D target profiles in data/targets.md.",
+        )
+    )
 
     if cfg and sys.platform == "darwin":
         loaded = scheduler.loaded(cfg)
