@@ -104,6 +104,230 @@ def test_detect_checkpoint_catches_security_gates_and_ignores_normal_feed():
     )
 
 
+def test_detect_checkpoint_ignores_passive_hidden_iframes_on_normal_post_page():
+    post_url = "https://www.linkedin.com/feed/update/urn:li:share:7540701049448292352/"
+    passive_frames = [
+        # Real passive hidden telemetry iframe observed on logged-in LinkedIn post pages
+        {
+            "src": "https://li.protechts.net/index.html?app_id=PXdOjV695v&uc=scraping",
+            "id": "humanThirdPartyIframe",
+            "hidden": False,
+            "aria_hidden": True,
+            "display": "none",
+            "visibility": "hidden",
+            "opacity": 1.0,
+            "hidden_ancestor": False,
+            "in_dialog": False,
+            "width": 0,
+            "height": 0,
+            "right": 0,
+            "bottom": 0,
+        },
+        # Real passive invisible reCAPTCHA Enterprise anchor observed on logged-in LinkedIn post pages
+        {
+            "src": "https://www.google.com/recaptcha/enterprise/anchor?ar=1&size=invisible&hl=pl",
+            "hidden": False,
+            "aria_hidden": False,
+            "display": "inline",
+            "visibility": "hidden",
+            "opacity": 1.0,
+            "hidden_ancestor": True,
+            "in_dialog": False,
+            "width": 0,
+            "height": 0,
+            "right": 0,
+            "bottom": 0,
+        },
+        # Floating passive reCAPTCHA invisible badge (256x60, outside dialog)
+        {
+            "src": "https://www.google.com/recaptcha/enterprise/anchor?ar=1&size=invisible&hl=pl",
+            "hidden": False,
+            "aria_hidden": False,
+            "display": "block",
+            "visibility": "visible",
+            "opacity": 1.0,
+            "hidden_ancestor": False,
+            "in_dialog": False,
+            "width": 256,
+            "height": 60,
+            "right": 1440,
+            "bottom": 900,
+        },
+        # Offscreen negative-coordinate arkose/captcha preload iframe
+        {
+            "src": "https://client-api.arkoselabs.com/fc/gc/",
+            "hidden": False,
+            "display": "block",
+            "visibility": "visible",
+            "opacity": 1.0,
+            "hidden_ancestor": False,
+            "in_dialog": False,
+            "width": 300,
+            "height": 250,
+            "left": -9999,
+            "top": -9999,
+            "right": -9699,
+            "bottom": -9749,
+            "viewport_width": 1440,
+            "viewport_height": 900,
+        },
+        # Offscreen positive-coordinate preload iframe (below/right of viewport)
+        {
+            "src": "https://client-api.arkoselabs.com/fc/gc/",
+            "hidden": False,
+            "display": "block",
+            "visibility": "visible",
+            "opacity": 1.0,
+            "hidden_ancestor": False,
+            "in_dialog": False,
+            "width": 300,
+            "height": 250,
+            "left": 2000,
+            "top": 1200,
+            "right": 2300,
+            "bottom": 1450,
+            "viewport_width": 1440,
+            "viewport_height": 900,
+        },
+        # Zero-opacity / 1x1 tracking iframe
+        {
+            "src": "https://www.linkedin.com/checkpoint/challenge/pixel",
+            "hidden": False,
+            "aria_hidden": False,
+            "display": "block",
+            "visibility": "visible",
+            "opacity": 0.0,
+            "hidden_ancestor": False,
+            "in_dialog": False,
+            "width": 1,
+            "height": 1,
+            "right": 1,
+            "bottom": 1,
+        },
+    ]
+    assert (
+        browser.detect_checkpoint(
+            post_url,
+            "(25) Post | Feed | LinkedIn",
+            "Mateusz Pilecki\nFeed detail update\nBartosz Ferenc",
+            iframes=passive_frames,
+        )
+        is None
+    )
+
+
+def test_detect_checkpoint_catches_visible_blocking_challenge_iframes():
+    post_url = "https://www.linkedin.com/feed/update/urn:li:share:7540701049448292352/"
+    visible_cases = [
+        # Interactive reCAPTCHA Enterprise challenge popup (bframe)
+        {
+            "src": "https://www.google.com/recaptcha/enterprise/bframe?hl=pl&v=abc",
+            "hidden": False,
+            "aria_hidden": False,
+            "display": "block",
+            "visibility": "visible",
+            "opacity": 1.0,
+            "hidden_ancestor": False,
+            "in_dialog": False,
+            "width": 400,
+            "height": 580,
+            "right": 920,
+            "bottom": 740,
+        },
+        # Interactive reCAPTCHA v2 checkbox (non-invisible anchor)
+        {
+            "src": "https://www.google.com/recaptcha/api2/anchor?ar=1&size=normal&hl=pl",
+            "hidden": False,
+            "aria_hidden": False,
+            "display": "block",
+            "visibility": "visible",
+            "opacity": 1.0,
+            "hidden_ancestor": False,
+            "in_dialog": False,
+            "width": 304,
+            "height": 78,
+            "right": 600,
+            "bottom": 400,
+        },
+        # Visible Arkose / FunCaptcha challenge
+        {
+            "src": "https://client-api.arkoselabs.com/fc/gc/",
+            "hidden": False,
+            "aria_hidden": False,
+            "display": "block",
+            "visibility": "visible",
+            "opacity": 1.0,
+            "hidden_ancestor": False,
+            "in_dialog": True,
+            "width": 350,
+            "height": 300,
+            "right": 900,
+            "bottom": 600,
+        },
+        # Visible Protechts security verification modal
+        {
+            "src": "https://li.protechts.net/index.html?app_id=PXdOjV695v",
+            "hidden": False,
+            "aria_hidden": False,
+            "display": "block",
+            "visibility": "visible",
+            "opacity": 1.0,
+            "hidden_ancestor": False,
+            "in_dialog": True,
+            "width": 420,
+            "height": 480,
+            "right": 930,
+            "bottom": 700,
+        },
+        # Invisible reCAPTCHA anchor forced inside an active modal dialog
+        {
+            "src": "https://www.google.com/recaptcha/enterprise/anchor?ar=1&size=invisible",
+            "hidden": False,
+            "display": "block",
+            "visibility": "visible",
+            "opacity": 1.0,
+            "hidden_ancestor": False,
+            "in_dialog": True,
+            "width": 256,
+            "height": 60,
+            "left": 544,
+            "top": 440,
+            "right": 800,
+            "bottom": 500,
+            "viewport_width": 1440,
+            "viewport_height": 900,
+        },
+        # Visible bframe even if marked aria-hidden="true" (ARIA does not hide visually)
+        {
+            "src": "https://www.google.com/recaptcha/enterprise/bframe?hl=pl&v=aria",
+            "hidden": False,
+            "aria_hidden": True,
+            "display": "block",
+            "visibility": "visible",
+            "opacity": 1.0,
+            "hidden_ancestor": False,
+            "in_dialog": False,
+            "width": 400,
+            "height": 580,
+            "left": 520,
+            "top": 160,
+            "right": 920,
+            "bottom": 740,
+            "viewport_width": 1440,
+            "viewport_height": 900,
+        },
+    ]
+    for frame in visible_cases:
+        reason = browser.detect_checkpoint(
+            post_url,
+            "Post | LinkedIn",
+            "Mateusz Pilecki",
+            iframes=[frame],
+        )
+        assert reason is not None, f"Expected checkpoint for visible frame: {frame['src']}"
+        assert "Visible challenge/CAPTCHA iframe detected" in reason
+
+
 def test_check_proxy_reachable_rejects_unapproved_port():
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as srv:
         srv.bind(("127.0.0.1", 0))

@@ -63,6 +63,17 @@ CHECKPOINT_TEXT_MARKERS = (
     "zaloguj się na linkedin",
 )
 
+CHALLENGE_IFRAME_SRC_MARKERS = (
+    "captcha",
+    "challenge",
+    "arkose",
+    "funcaptcha",
+    "protechts",
+    "checkpoint",
+)
+
+MIN_VISIBLE_CHALLENGE_DIM_PX = 30
+
 APPROVED_PROXY_SCHEMES = ("socks5", "socks5h")
 APPROVED_PROXY_HOSTS = ("127.0.0.1", "localhost")
 APPROVED_PROXY_PORT = 1080
@@ -137,6 +148,67 @@ def profile_lock(profile_dir: Path) -> Iterator[Path]:
             fcntl.flock(fh, fcntl.LOCK_UN)
 
 
+def _as_float(value: Any, default: float) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def find_blocking_challenge_frame(frames: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Return the first visible, on-screen challenge/CAPTCHA iframe, ignoring passive hidden embeds.
+
+    LinkedIn embeds hidden 0x0 telemetry/anti-scraping iframes (such as ``li.protechts.net``
+    with ``display:none``/``aria-hidden="true"`` and invisible reCAPTCHA Enterprise anchors with
+    ``size=invisible``/``visibility:hidden``) on normal logged-in post pages. Those must NOT be
+    treated as blocking checkpoints, whereas any visible challenge iframe (reCAPTCHA ``bframe``
+    or interactive checkbox, Arkose/FunCaptcha, visible Protechts/checkpoint modal) MUST stop
+    the session immediately.
+    """
+    for frame in frames:
+        if not isinstance(frame, dict):
+            continue
+        low_src = str(frame.get("src") or "").lower()
+        if not any(marker in low_src for marker in CHALLENGE_IFRAME_SRC_MARKERS):
+            continue
+        if frame.get("hidden") or frame.get("hidden_ancestor"):
+            continue
+        if str(frame.get("display") or "").lower() == "none":
+            continue
+        if str(frame.get("visibility") or "").lower() in ("hidden", "collapse"):
+            continue
+        if _as_float(frame.get("opacity"), 1.0) <= 0.0:
+            continue
+        width = _as_float(frame.get("width"), 0.0)
+        height = _as_float(frame.get("height"), 0.0)
+        if width < MIN_VISIBLE_CHALLENGE_DIM_PX or height < MIN_VISIBLE_CHALLENGE_DIM_PX:
+            continue
+        left = frame.get("left")
+        top = frame.get("top")
+        right = frame.get("right")
+        bottom = frame.get("bottom")
+        vw = frame.get("viewport_width")
+        vh = frame.get("viewport_height")
+        if (
+            (right is not None and _as_float(right, 1.0) <= 0.0)
+            or (bottom is not None and _as_float(bottom, 1.0) <= 0.0)
+            or (left is not None and vw is not None and _as_float(left, 0.0) >= _as_float(vw, float("inf")))
+            or (top is not None and vh is not None and _as_float(top, 0.0) >= _as_float(vh, float("inf")))
+        ):
+            continue
+        # Passive invisible reCAPTCHA Enterprise/v2 anchor badge outside a dialog is not an
+        # interactive challenge; actual interactive popups render in /bframe or non-invisible anchor.
+        if (
+            "recaptcha" in low_src
+            and "/anchor" in low_src
+            and "size=invisible" in low_src
+            and not frame.get("in_dialog")
+        ):
+            continue
+        return frame
+    return None
+
+
 def detect_checkpoint(
     url: str,
     title: str,
@@ -144,14 +216,19 @@ def detect_checkpoint(
     *,
     alert_text: str = "",
     has_challenge_frame: bool = False,
+    iframes: list[dict[str, Any]] | None = None,
 ) -> str | None:
     """Return a human-readable checkpoint/soft-warning reason if detected, else None."""
-    if has_challenge_frame:
-        return f"Challenge/CAPTCHA iframe detected on {url}"
     low_url = (url or "").lower()
     for marker in CHECKPOINT_URL_MARKERS:
         if marker in low_url:
             return f"URL matched security/login gate ({marker}): {url}"
+    blocking_frame = find_blocking_challenge_frame(iframes or [])
+    if blocking_frame is not None:
+        src = str(blocking_frame.get("src") or "")[:120]
+        return f"Visible challenge/CAPTCHA iframe detected on {url} (src={src})"
+    if has_challenge_frame:
+        return f"Challenge/CAPTCHA iframe detected on {url}"
     body = body_text or ""
     # Inspect head, tail, and any visible alert/dialog text so toasts below long feeds are caught.
     sampled = f"{title or ''}\n{body[:2000]}\n{body[-1500:] if len(body) > 2000 else ''}\n{alert_text or ''}".lower()
@@ -284,9 +361,44 @@ def _ensure_no_checkpoint(page: Any) -> None:
             const alerts = Array.from(
                 document.querySelectorAll('[role="alert"], [role="dialog"], .artdeco-toast-item')
             ).map(el => (el.innerText || '').trim()).filter(Boolean).join('\\n');
-            const frames = Array.from(document.querySelectorAll('iframe')).some(f => {
-                const src = (f.getAttribute('src') || '').toLowerCase();
-                return src.includes('captcha') || src.includes('challenge') || src.includes('arkose');
+            const frames = Array.from(document.querySelectorAll('iframe')).map(f => {
+                const cs = window.getComputedStyle(f);
+                const rect = f.getBoundingClientRect();
+                let hiddenAncestor = false;
+                let p = f.parentElement;
+                while (p) {
+                    const pcs = window.getComputedStyle(p);
+                    if (
+                        p.hidden ||
+                        pcs.display === 'none' ||
+                        pcs.visibility === 'hidden' ||
+                        pcs.visibility === 'collapse' ||
+                        parseFloat(pcs.opacity) === 0
+                    ) {
+                        hiddenAncestor = true;
+                        break;
+                    }
+                    p = p.parentElement;
+                }
+                return {
+                    src: f.getAttribute('src') || '',
+                    title: f.getAttribute('title') || '',
+                    id: f.id || '',
+                    hidden: Boolean(f.hidden),
+                    display: cs.display,
+                    visibility: cs.visibility,
+                    opacity: parseFloat(cs.opacity),
+                    hidden_ancestor: hiddenAncestor,
+                    in_dialog: Boolean(f.closest('[role="dialog"], [role="alertdialog"], .artdeco-modal')),
+                    width: rect.width,
+                    height: rect.height,
+                    left: rect.left,
+                    top: rect.top,
+                    right: rect.right,
+                    bottom: rect.bottom,
+                    viewport_width: window.innerWidth,
+                    viewport_height: window.innerHeight,
+                };
             });
             return { body, alerts, frames };
         }"""
@@ -298,7 +410,7 @@ def _ensure_no_checkpoint(page: Any) -> None:
         page.title(),
         snap.get("body", ""),
         alert_text=snap.get("alerts", ""),
-        has_challenge_frame=bool(snap.get("frames")),
+        iframes=snap.get("frames") or [],
     )
     if reason:
         raise CheckpointDetected(reason)
