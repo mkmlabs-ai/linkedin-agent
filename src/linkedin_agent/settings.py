@@ -21,6 +21,7 @@ ACTIONS = ("comment", "like", "reply", "post")
 OUTBOUND_TEXT_ACTIONS = ("post", "comment", "reply")
 SLOTS = ("morning", "midday", "evening")
 MODES = ("dry_run", "live")
+BROWSER_BACKENDS = ("auto", "camoufox", "ego")
 SLOT_TASKS = ("post", "comments", "reactions", "replies")
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
@@ -66,6 +67,14 @@ DEFAULTS: dict[str, Any] = {
         "jitter_minutes": 35,
         "browser_app": "/Applications/ego lite.app",
         "browser_process": "ego lite",
+    },
+    "browser": {
+        "backend": "auto",
+        "camoufox_bin": "camoufox-python",
+        "profile_dir": "~/.camoufox/linkedin",
+        "proxy_server": "socks5://127.0.0.1:1080",
+        "locale": "pl-PL",
+        "headless": True,
     },
     "writing": {
         "engine": "gemini",
@@ -203,6 +212,20 @@ class Runner:
 
 
 @dataclass(frozen=True)
+class BrowserConfig:
+    backend: str
+    camoufox_bin: str
+    profile_dir: str
+    proxy_server: str
+    locale: str
+    headless: bool
+
+    @property
+    def resolved_profile_dir(self) -> Path:
+        return Path(self.profile_dir).expanduser()
+
+
+@dataclass(frozen=True)
 class Writing:
     engine: str
     humanizer_bin: str
@@ -228,6 +251,7 @@ class Config:
     pause_seconds: Range
     typing_delay_ms: Range
     runner: Runner
+    browser: BrowserConfig
     writing: Writing
     schedule_times: dict[str, tuple[int, int]]
     label_prefix: str
@@ -248,6 +272,12 @@ class Config:
         if day.weekday() >= 5:  # Saturday / Sunday
             return slot in self.weekend_slots
         return slot in self.slots
+
+    def effective_browser_backend(self, platform: str | None = None) -> str:
+        if self.browser.backend != "auto":
+            return self.browser.backend
+        plat = platform or os.sys.platform
+        return "ego" if plat == "darwin" else "camoufox"
 
 
 def _merge(base: dict[str, Any], over: dict[str, Any]) -> dict[str, Any]:
@@ -359,6 +389,25 @@ def parse_config(data: dict[str, Any]) -> Config:
     if runner.model != "gemini-4-neon-medium":
         raise ConfigError(f"runner.model: must be 'gemini-4-neon-medium', got {runner.model!r}")
 
+    b = raw["browser"]
+    backend = str(b.get("backend", "auto"))
+    if backend not in BROWSER_BACKENDS:
+        raise ConfigError(f"browser.backend: must be one of {BROWSER_BACKENDS}, got {backend!r}")
+    proxy_server = str(b.get("proxy_server") or "").strip()
+    if backend in ("auto", "camoufox") and not proxy_server:
+        raise ConfigError("browser.proxy_server: must be set (e.g. socks5://127.0.0.1:1080) for Camoufox")
+    profile_dir = str(b.get("profile_dir") or "~/.camoufox/linkedin").strip()
+    if not profile_dir:
+        raise ConfigError("browser.profile_dir: must be non-empty")
+    browser = BrowserConfig(
+        backend=backend,
+        camoufox_bin=str(b.get("camoufox_bin") or "camoufox-python"),
+        profile_dir=profile_dir,
+        proxy_server=proxy_server,
+        locale=str(b.get("locale") or "pl-PL"),
+        headless=bool(b.get("headless", True)),
+    )
+
     w = raw["writing"]
     engine = str(w["engine"])
     if engine != "gemini":
@@ -401,6 +450,7 @@ def parse_config(data: dict[str, Any]) -> Config:
         pause_seconds=_range(raw, "pause_seconds"),
         typing_delay_ms=_range(raw, "typing_delay_ms"),
         runner=runner,
+        browser=browser,
         writing=writing,
         schedule_times=times,
         label_prefix=str(raw["schedule"]["label_prefix"]),

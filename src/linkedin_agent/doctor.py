@@ -7,7 +7,7 @@ import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from . import scheduler
+from . import browser, scheduler
 from .proof import load_proof_cards
 from .settings import ConfigError, Paths, find_cli, load_config
 from .targets import load_targets
@@ -38,6 +38,24 @@ def _is_template(paths: Paths, name: str, template: str) -> bool:
 
 
 def run_checks(paths: Paths) -> list[Check]:
+    if sys.platform == "darwin":
+        platform_check = Check("platform", True, "darwin (launchd)")
+    elif sys.platform.startswith("linux"):
+        sd_ok, sd_detail = scheduler.systemd_available()
+        platform_check = Check(
+            "platform",
+            sd_ok,
+            f"linux ({sd_detail})",
+            "Enable systemd user session (loginctl enable-linger $USER) for scheduled timers.",
+        )
+    else:
+        platform_check = Check(
+            "platform",
+            False,
+            sys.platform,
+            "Scheduling needs Linux (systemd --user) or macOS (launchd).",
+        )
+
     checks = [
         Check(
             "python",
@@ -45,12 +63,7 @@ def run_checks(paths: Paths) -> list[Check]:
             sys.version.split()[0],
             "Install Python 3.9 or newer.",
         ),
-        Check(
-            "macos",
-            sys.platform == "darwin",
-            sys.platform,
-            "Scheduling needs macOS (launchd). Sessions can still be run by hand.",
-        ),
+        platform_check,
     ]
 
     try:
@@ -136,19 +149,49 @@ def run_checks(paths: Paths) -> list[Check]:
             )
         )
 
-    ego = find_cli("ego-browser")
-    app = next(
-        (p for p in (Path("/Applications/ego lite.app"), Path.home() / "Applications" / "ego lite.app") if p.exists()),
-        None,
-    )
-    checks.append(
-        Check(
-            "ego_lite",
-            bool(ego and app),
-            f"app: {app or 'not found'}, cli: {ego or 'not found'}",
-            "Install Ego Lite from https://lite.ego.app/ and finish its onboarding (it adds `ego-browser`).",
+    default_backend = "ego" if sys.platform == "darwin" else "camoufox"
+    backend = cfg.effective_browser_backend(sys.platform) if cfg else default_backend
+    if backend == "camoufox":
+        camoufox_bin_name = cfg.browser.camoufox_bin if cfg else "camoufox-python"
+        camoufox_bin = find_cli(camoufox_bin_name)
+        profile_dir = cfg.browser.resolved_profile_dir if cfg else (Path.home() / ".camoufox" / "linkedin")
+        profile_ok = profile_dir.exists() and (profile_dir / "cookies.sqlite").exists()
+        checks.append(
+            Check(
+                "camoufox",
+                bool(camoufox_bin and profile_ok),
+                f"cli: {camoufox_bin or 'not found'}, profile: {profile_dir} ({'seeded' if profile_ok else 'missing'})",
+                f"Install `{camoufox_bin_name}` and seed persistent profile at {profile_dir}.",
+            )
         )
-    )
+        proxy_url = cfg.browser.proxy_server if cfg else "socks5://127.0.0.1:1080"
+        proxy_ok, proxy_detail = browser.check_proxy_reachable(proxy_url)
+        checks.append(
+            Check(
+                "garaz_socks",
+                proxy_ok,
+                proxy_detail,
+                "Ensure garaz-socks (socks5://127.0.0.1:1080) is active on dedi_mati_ovh.",
+            )
+        )
+    else:
+        ego = find_cli("ego-browser")
+        app = next(
+            (
+                p
+                for p in (Path("/Applications/ego lite.app"), Path.home() / "Applications" / "ego lite.app")
+                if p.exists()
+            ),
+            None,
+        )
+        checks.append(
+            Check(
+                "ego_lite",
+                bool(ego and app),
+                f"app: {app or 'not found'}, cli: {ego or 'not found'}",
+                "Install Ego Lite from https://lite.ego.app/ and finish its onboarding (it adds `ego-browser`).",
+            )
+        )
 
     for name, template in (("voice.md", "voice.example.md"), ("topics.md", "topics.example.md")):
         empty = _is_template(paths, name, template)
@@ -184,7 +227,7 @@ def run_checks(paths: Paths) -> list[Check]:
         )
     )
 
-    if cfg and sys.platform == "darwin":
+    if cfg and (sys.platform == "darwin" or sys.platform.startswith("linux")):
         loaded = scheduler.loaded(cfg)
         checks.append(
             Check(

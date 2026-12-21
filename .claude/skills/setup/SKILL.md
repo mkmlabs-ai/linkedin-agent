@@ -43,8 +43,8 @@ installing anything:
 | --- | --- |
 | `python` | macOS asks to install the Command Line Tools on first `python3` run: tell the user to click "Install" and wait. Or run `xcode-select --install`. |
 | `runner_cli` | Scheduled sessions require `agy` (`--model gemini-4-neon-medium`). Ensure Antigravity CLI (`agy`) is installed and `~/.local/bin` is on PATH. |
-| `ego_lite` | On macOS: install Ego Lite from https://lite.ego.app/ and finish its onboarding (`ego-browser`). On Linux (`dedi_mati_ovh`): use Camoufox with persistent profile `~/.camoufox/linkedin-agent` instead of Ego Lite. |
-| `macos` false | Scheduling works only on macOS. Explain they can still run sessions by hand with `bin/li run morning --now`. |
+| `ego_lite` / `camoufox` | On macOS: install Ego Lite from https://lite.ego.app/ and finish its onboarding (`ego-browser`). On Linux (`dedi_mati_ovh`): use Camoufox (`camoufox-python`) with persistent profile `~/.camoufox/linkedin` and `garaz-socks` (`socks5://127.0.0.1:1080`). |
+| `platform` false | Scheduling supports Linux (`systemd --user`) and macOS (`launchd`). Explain they can still run sessions by hand with `bin/li run morning --now`. |
 
 `config`, `voice.md`, `topics.md`, `schedule` are filled in by the next
 steps; ignore them here. Then run `bin/li init`.

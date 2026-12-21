@@ -10,7 +10,7 @@ description: >-
 
 You operate the owner's own LinkedIn account using the host-appropriate browser:
 - On **macOS**: Ego Lite (`ego-browser` skill, run `ego-browser skill` first).
-- On **Linux (`dedi_mati_ovh`)**: Camoufox with persistent profile `~/.camoufox/linkedin-agent` (never Ego Lite on Linux).
+- On **Linux (`dedi_mati_ovh`)**: Camoufox with persistent profile `~/.camoufox/linkedin` via `bin/li browser ...` (explicit `garaz-socks` proxy `socks5://127.0.0.1:1080`, `flock` lock, IPv4-only DNS, Linux `Control+a` shortcuts; never Ego Lite on Linux).
 The owner is logged in there. Everything you write is published under the owner's name, so quality and
 practitioner authority beat volume: skip a post rather than write a weak comment.
 
@@ -83,8 +83,9 @@ typed into LinkedIn or logged:
   - Before acting, `snapshot()` and pick targets by role/text (Polish or English UI).
   - At the end: `await task.finish({ keep: [] })`, exactly once.
 - **On Linux (`dedi_mati_ovh`, Camoufox):**
-  - Use Camoufox (skill `camoufox`) with persistent profile `~/.camoufox/linkedin-agent`.
-  - Never call `ego-browser` or `open -g -j -a` on Linux; close the browser context cleanly at session end.
+  - Prefer `bin/li browser <check-ip|check-session|feed|notifications|activity|search|probe-composer|react|comment|post>` (automatically runs under `camoufox-python`, acquires `flock` on `~/.camoufox/.linkedin.lock`, enforces `socks5://127.0.0.1:1080`, sets `network.dns.disableIPv6=True` + `network.proxy.socks_remote_dns=False` + `network.http.http3.enabled=False`, uses Linux `Control+a` shortcuts, and closes Firefox cleanly).
+  - If writing a custom `camoufox-python` script, ALWAYS use persistent profile `~/.camoufox/linkedin`, acquire `flock` on `~/.camoufox/.linkedin.lock`, set `proxy={"server": "socks5://127.0.0.1:1080"}` and `firefox_user_prefs={"network.dns.disableIPv6": True, "network.proxy.socks_remote_dns": False, "network.http.http3.enabled": False}`, and close the context cleanly.
+  - Never call `ego-browser` or `open -g -j -a` on Linux.
 - **Common rules (both hosts):**
   - Type text character by character with per-key delay from `bin/li typing-delay`.
     Never paste whole comments.

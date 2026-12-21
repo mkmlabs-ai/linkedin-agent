@@ -41,6 +41,14 @@
     "browser_app": "/Applications/ego lite.app",
     "browser_process": "ego lite"
   },
+  "browser": {
+    "backend": "auto",
+    "camoufox_bin": "camoufox-python",
+    "profile_dir": "~/.camoufox/linkedin",
+    "proxy_server": "socks5://127.0.0.1:1080",
+    "locale": "pl-PL",
+    "headless": true
+  },
   "writing": {
     "engine": "gemini",
     "humanizer_bin": "/usr/local/bin/humanizer",

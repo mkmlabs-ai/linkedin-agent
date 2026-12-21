@@ -32,7 +32,7 @@ import time
 from collections.abc import Sequence
 from pathlib import Path
 
-from . import doctor, scheduler
+from . import browser, doctor, scheduler
 from .relationships import RELATION_EVENTS, compute_metrics, record_relation
 from .runner import SessionRunner
 from .settings import ACTIONS, OUTBOUND_TEXT_ACTIONS, SLOTS, ConfigError, Paths, load_config, project_root
@@ -264,6 +264,38 @@ def cmd_schedule(paths: Paths, a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_browser(paths: Paths, a: argparse.Namespace) -> int:
+    cfg = load_config(paths)
+    if not browser.camoufox_importable():
+        return browser.reexec_under_camoufox(cfg, paths, a.browser_argv)
+
+    action = a.browser_cmd
+    if action == "check-ip":
+        _print_json(browser.check_ip(cfg))
+    elif action == "check-session":
+        _print_json(browser.check_session(cfg))
+    elif action == "feed":
+        _print_json(browser.extract_feed(cfg, limit=a.limit))
+    elif action == "notifications":
+        _print_json(browser.extract_notifications(cfg, limit=a.limit))
+    elif action == "activity":
+        _print_json(browser.extract_activity(cfg, a.profile_url, limit=a.limit))
+    elif action == "search":
+        _print_json(browser.search_posts(cfg, a.query, limit=a.limit))
+    elif action == "probe-composer":
+        _print_json(browser.probe_composer(cfg, post_url=a.post_url))
+    elif action == "react":
+        dry = a.dry or not cfg.live
+        _print_json(browser.react_to_post(cfg, a.url, dry=dry))
+    elif action == "comment":
+        dry = a.dry or not cfg.live
+        _print_json(browser.comment_on_post(cfg, a.url, Path(a.text_file), dry=dry))
+    elif action == "post":
+        dry = a.dry or not cfg.live
+        _print_json(browser.publish_post(cfg, Path(a.text_file), dry=dry))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="li", description="LinkedIn agent state and runner.")
     sp = ap.add_subparsers(dest="cmd", required=True)
@@ -329,16 +361,57 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("reason", nargs="?", default="stopped by the owner")
     p.set_defaults(f=cmd_stop)
     sp.add_parser("resume", help="remove data/STOP").set_defaults(f=cmd_resume)
-    p = sp.add_parser("schedule", help="manage launchd jobs (macOS)")
+    p = sp.add_parser("schedule", help="manage scheduled jobs (systemd --user on Linux, launchd on macOS)")
     p.add_argument("state", choices=("on", "off", "status"))
     p.set_defaults(f=cmd_schedule)
+
+    bp = sp.add_parser("browser", help="operate LinkedIn via Camoufox on Linux (garaz-socks + flock)")
+    bsp = bp.add_subparsers(dest="browser_cmd", required=True)
+    bsp.add_parser("check-ip", help="verify Camoufox exit IP via garaz-socks").set_defaults(f=cmd_browser)
+    bsp.add_parser("check-session", help="verify authenticated LinkedIn session").set_defaults(f=cmd_browser)
+    bf = bsp.add_parser("feed", help="read recent posts from home feed")
+    bf.add_argument("--limit", type=int, default=10)
+    bf.set_defaults(f=cmd_browser)
+    bn = bsp.add_parser("notifications", help="read recent notifications")
+    bn.add_argument("--limit", type=int, default=15)
+    bn.set_defaults(f=cmd_browser)
+    ba = bsp.add_parser("activity", help="read recent posts from a profile")
+    ba.add_argument("profile_url")
+    ba.add_argument("--limit", type=int, default=10)
+    ba.set_defaults(f=cmd_browser)
+    bs = bsp.add_parser("search", help="search recent LinkedIn posts")
+    bs.add_argument("query")
+    bs.add_argument("--limit", type=int, default=10)
+    bs.set_defaults(f=cmd_browser)
+    bpr = bsp.add_parser("probe-composer", help="safe dry-run test of comment composer (never submits)")
+    bpr.add_argument("--post-url")
+    bpr.set_defaults(f=cmd_browser)
+    br = bsp.add_parser("react", help="react (Like) to a post")
+    br.add_argument("--url", required=True)
+    br.add_argument("--dry", action="store_true")
+    br.set_defaults(f=cmd_browser)
+    bc = bsp.add_parser("comment", help="comment on a post using a finalized text file")
+    bc.add_argument("--url", required=True)
+    bc.add_argument("--text-file", required=True)
+    bc.add_argument("--dry", action="store_true")
+    bc.set_defaults(f=cmd_browser)
+    bpo = bsp.add_parser("post", help="publish a post using a finalized text file")
+    bpo.add_argument("--text-file", required=True)
+    bpo.add_argument("--dry", action="store_true")
+    bpo.set_defaults(f=cmd_browser)
     return ap
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    args = build_parser().parse_args(raw_argv)
+    if args.cmd == "browser":
+        args.browser_argv = raw_argv[1:]
     try:
         return args.f(Paths(project_root()), args)
+    except browser.CheckpointDetected as exc:
+        print(f"CHECKPOINT: {exc}", file=sys.stderr)
+        return 3
     except (ConfigError, FileNotFoundError, RuntimeError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
