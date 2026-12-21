@@ -36,7 +36,7 @@ def test_systemd_service_and_timer_format(paths):
     tmr = scheduler.build_systemd_timer(cfg, "midday")
     assert "Type=oneshot" in svc
     assert f"WorkingDirectory={paths.root}" in svc
-    assert f"{paths.root / 'bin' / 'li'} run midday" in svc
+    assert f'"{paths.root / "bin" / "li"}" "run" "midday"' in svc
     assert "/.local/bin" in svc
     assert "OnCalendar=*-*-* 12:35:00" in tmr
     assert "Persistent=false" in tmr
@@ -75,3 +75,16 @@ def test_install_uninstall_and_loaded_systemd_linux(paths, tmp_path, monkeypatch
     scheduler.uninstall(cfg, units_dir)
     assert list(units_dir.glob("*.service")) == []
     assert list(units_dir.glob("*.timer")) == []
+    assert any(c[:1] == ("stop",) and c[1].endswith(".service") for c in calls)
+
+
+def test_systemd_escapes_special_characters_in_paths(tmp_path):
+    from linkedin_agent.settings import Paths, parse_config
+
+    special_root = tmp_path / 'dir with spaces $100 %i "quoted"'
+    p = Paths(special_root)
+    cfg = parse_config({})
+    svc = scheduler.build_systemd_service(p, cfg, "morning", "/opt/bin:/usr/bin")
+    assert "$$100" in svc
+    assert "%%i" in svc
+    assert '\\"quoted\\"' in svc

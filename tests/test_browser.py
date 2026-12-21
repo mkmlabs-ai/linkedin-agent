@@ -12,15 +12,20 @@ def test_select_all_shortcut_is_os_aware():
     assert browser.select_all_shortcut("darwin") == "Meta+a"
 
 
-def test_validate_proxy_server_accepts_socks5_and_rejects_empty():
+def test_validate_proxy_server_enforces_garaz_socks_only():
     assert browser.validate_proxy_server("socks5://127.0.0.1:1080") == ("127.0.0.1", 1080)
     assert browser.validate_proxy_server("socks5h://127.0.0.1:1080") == ("127.0.0.1", 1080)
+    assert browser.validate_proxy_server("socks5://localhost:1080") == ("localhost", 1080)
     with pytest.raises(browser.BrowserError, match="empty"):
         browser.validate_proxy_server("")
     with pytest.raises(browser.BrowserError, match="Unsupported proxy scheme"):
-        browser.validate_proxy_server("ftp://127.0.0.1:1080")
+        browser.validate_proxy_server("http://127.0.0.1:1080")
     with pytest.raises(browser.BrowserError, match="host and port"):
         browser.validate_proxy_server("socks5://127.0.0.1")
+    with pytest.raises(browser.BrowserError, match="Unapproved proxy endpoint"):
+        browser.validate_proxy_server("socks5://127.0.0.1:9050")
+    with pytest.raises(browser.BrowserError, match="Unapproved proxy endpoint"):
+        browser.validate_proxy_server("socks5://10.0.0.5:1080")
 
 
 def test_build_camoufox_kwargs_enforces_proxy_and_ipv4_prefs(tmp_path):
@@ -81,6 +86,16 @@ def test_detect_checkpoint_catches_security_gates_and_ignores_normal_feed():
     assert browser.detect_checkpoint("https://www.linkedin.com/feed/", "Feed", "You're commenting too fast") is not None
     assert (
         browser.detect_checkpoint(
+            "https://www.linkedin.com/feed/", "Feed", "normal feed", alert_text="This action is restricted"
+        )
+        is not None
+    )
+    assert (
+        browser.detect_checkpoint("https://www.linkedin.com/feed/", "Feed", "normal", has_challenge_frame=True)
+        is not None
+    )
+    assert (
+        browser.detect_checkpoint(
             "https://www.linkedin.com/feed/",
             "(5) Feed | LinkedIn",
             "Mateusz Pilecki\nCEO MKM Labs\nStart a post",
@@ -89,16 +104,41 @@ def test_detect_checkpoint_catches_security_gates_and_ignores_normal_feed():
     )
 
 
-def test_check_proxy_reachable_live_socket():
+def test_check_proxy_reachable_rejects_unapproved_port():
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as srv:
         srv.bind(("127.0.0.1", 0))
         srv.listen(1)
         port = srv.getsockname()[1]
         ok, detail = browser.check_proxy_reachable(f"socks5://127.0.0.1:{port}", timeout=1.0)
-        assert ok is True
-        assert str(port) in detail
-    ok_closed, _ = browser.check_proxy_reachable(f"socks5://127.0.0.1:{port}", timeout=0.5)
-    assert ok_closed is False
+        assert ok is False
+        assert "Unapproved proxy endpoint" in detail
+
+
+def test_reexec_under_camoufox_prevents_infinite_recursion(paths, monkeypatch):
+    cfg = load_config(paths)
+    monkeypatch.setenv(browser.REEXEC_ENV_VAR, "1")
+    with pytest.raises(browser.BrowserError, match="could not be imported"):
+        browser.reexec_under_camoufox(cfg, paths, ["check-ip"])
+
+
+def test_cli_browser_enforces_textgate_stop_and_intent(paths, tmp_path, write_config, monkeypatch):
+    from linkedin_agent.cli import main
+
+    write_config(mode="live")
+    monkeypatch.setenv("LINKEDIN_AGENT_HOME", str(paths.root))
+    draft = tmp_path / "ungated.txt"
+    draft.write_text("Raw unhumanized comment text", encoding="utf-8")
+
+    # 1. Ungated text file must fail with exit 2 before launching Camoufox.
+    rc = main(["browser", "comment", "--url", "https://www.linkedin.com/feed/update/1", "--text-file", str(draft)])
+    assert rc == 2
+
+    # 2. Live react without pre-publish intent must fail with exit 2.
+    assert main(["browser", "react", "--url", "https://www.linkedin.com/feed/update/1"]) == 2
+
+    # 3. Live react when STOP file exists must fail with exit 2.
+    paths.stop.write_text("stopped\n", encoding="utf-8")
+    assert main(["browser", "react", "--url", "https://www.linkedin.com/feed/update/1"]) == 2
 
 
 def test_browser_config_validation():

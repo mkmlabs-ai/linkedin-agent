@@ -264,12 +264,46 @@ def cmd_schedule(paths: Paths, a: argparse.Namespace) -> int:
     return 0
 
 
+def _enforce_live_browser_guards(paths: Paths, cfg, action: str, url: str) -> None:
+    """Enforce STOP file, limits, and pre-publish intent before any live browser submission."""
+    if paths.stop.exists():
+        raise RuntimeError("STOP file is present; refusing live browser action")
+    store = Store(paths)
+    intents = store.intents()
+    has_intent = any(
+        not row.get("dry") and row.get("action") == action and (action == "post" or row.get("url") == url)
+        for row in intents
+    )
+    if not has_intent:
+        raise RuntimeError(
+            f"Missing pre-publish intent for live {action} (run `bin/li intent {action} --url ...` first)"
+        )
+    u = usage(cfg, store.entries(), store.session())
+    if not u.allows(action):
+        raise RuntimeError(f"Action limit reached for live {action}; refusing to publish")
+
+
 def cmd_browser(paths: Paths, a: argparse.Namespace) -> int:
     cfg = load_config(paths)
+    action = a.browser_cmd
+    # Enforce safety gates BEFORE re-execing Camoufox so violations fail fast.
+    verified_text: str | None = None
+    if action in ("react", "comment", "post"):
+        dry = a.dry or not cfg.live
+        state_action = "like" if action == "react" else action
+        if action in ("comment", "post"):
+            ok, _sha, reason = verify_gated_file(paths, a.text_file, expected_kind=action)
+            if not ok:
+                print(f"error: {reason}", file=sys.stderr)
+                return 2
+            verified_text = Path(a.text_file).read_text(encoding="utf-8").strip()
+        if not dry:
+            target_url = getattr(a, "url", "draft")
+            _enforce_live_browser_guards(paths, cfg, state_action, target_url)
+
     if not browser.camoufox_importable():
         return browser.reexec_under_camoufox(cfg, paths, a.browser_argv)
 
-    action = a.browser_cmd
     if action == "check-ip":
         _print_json(browser.check_ip(cfg))
     elif action == "check-session":
@@ -289,10 +323,12 @@ def cmd_browser(paths: Paths, a: argparse.Namespace) -> int:
         _print_json(browser.react_to_post(cfg, a.url, dry=dry))
     elif action == "comment":
         dry = a.dry or not cfg.live
-        _print_json(browser.comment_on_post(cfg, a.url, Path(a.text_file), dry=dry))
+        assert verified_text is not None
+        _print_json(browser.comment_on_post(cfg, a.url, verified_text, dry=dry))
     elif action == "post":
         dry = a.dry or not cfg.live
-        _print_json(browser.publish_post(cfg, Path(a.text_file), dry=dry))
+        assert verified_text is not None
+        _print_json(browser.publish_post(cfg, verified_text, dry=dry))
     return 0
 
 

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import plistlib
-import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -25,6 +24,21 @@ def systemd_unit_name(cfg: Config, slot: str) -> str:
     return f"{safe_prefix}-{slot}"
 
 
+def _systemd_escape_value(value: str) -> str:
+    """Escape a raw systemd unit-file value (specifiers `%` -> `%%`, reject newlines)."""
+    if "\n" in value or "\r" in value:
+        raise ValueError(f"systemd unit value cannot contain newlines: {value!r}")
+    return value.replace("%", "%%")
+
+
+def _systemd_quote_arg(arg: str) -> str:
+    """Quote and escape one ExecStart/Environment argument for systemd syntax."""
+    if "\n" in arg or "\r" in arg:
+        raise ValueError(f"systemd argument cannot contain newlines: {arg!r}")
+    escaped = arg.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%").replace("$", "$$")
+    return f'"{escaped}"'
+
+
 def build_plist(paths: Paths, cfg: Config, slot: str, env_path: str) -> bytes:
     hour, minute = cfg.schedule_times[slot]
     return plistlib.dumps(
@@ -43,10 +57,11 @@ def build_plist(paths: Paths, cfg: Config, slot: str, env_path: str) -> bytes:
 
 
 def build_systemd_service(paths: Paths, cfg: Config, slot: str, env_path: str) -> str:
-    exec_cmd = " ".join(shlex.quote(p) for p in (sys.executable, str(paths.root / "bin" / "li"), "run", slot))
-    full_path = with_extra_bin_dirs(env_path)
-    out_log = paths.logs / f"systemd-{slot}.out"
-    err_log = paths.logs / f"systemd-{slot}.err"
+    exec_cmd = " ".join(_systemd_quote_arg(p) for p in (sys.executable, str(paths.root / "bin" / "li"), "run", slot))
+    full_path = _systemd_quote_arg(f"PATH={with_extra_bin_dirs(env_path)}")
+    work_dir = _systemd_escape_value(str(paths.root))
+    out_log = _systemd_escape_value(str(paths.logs / f"systemd-{slot}.out"))
+    err_log = _systemd_escape_value(str(paths.logs / f"systemd-{slot}.err"))
     return (
         "[Unit]\n"
         f"Description=LinkedIn agent session ({slot})\n"
@@ -54,8 +69,8 @@ def build_systemd_service(paths: Paths, cfg: Config, slot: str, env_path: str) -
         "\n"
         "[Service]\n"
         "Type=oneshot\n"
-        f"WorkingDirectory={paths.root}\n"
-        f'Environment="PATH={full_path}"\n'
+        f"WorkingDirectory={work_dir}\n"
+        f"Environment={full_path}\n"
         f"ExecStart={exec_cmd}\n"
         f"StandardOutput=append:{out_log}\n"
         f"StandardError=append:{err_log}\n"
@@ -103,15 +118,28 @@ def systemd_available() -> tuple[bool, str]:
     return ok, f"systemd --user ({state})"
 
 
+def _is_missing_unit_error(stderr: str) -> bool:
+    low = (stderr or "").lower()
+    return any(
+        needle in low
+        for needle in ("not loaded", "does not exist", "no such file", "unit file", "not found")
+    )
+
+
 def uninstall(cfg: Config, agents_dir: Path | None = None) -> None:
     if _use_systemd():
         units_dir = agents_dir or SYSTEMD_USER_DIR
         for slot in SLOTS:
             unit = systemd_unit_name(cfg, slot)
-            _systemctl("disable", "--now", f"{unit}.timer")
+            for cmd in (("disable", "--now", f"{unit}.timer"), ("stop", f"{unit}.service")):
+                res = _systemctl(*cmd)
+                if res.returncode != 0 and not _is_missing_unit_error(res.stderr):
+                    raise RuntimeError(f"systemctl --user {' '.join(cmd)} failed: {res.stderr.strip()}")
             (units_dir / f"{unit}.timer").unlink(missing_ok=True)
             (units_dir / f"{unit}.service").unlink(missing_ok=True)
-        _systemctl("daemon-reload")
+        reload_res = _systemctl("daemon-reload")
+        if reload_res.returncode != 0:
+            raise RuntimeError(f"systemctl --user daemon-reload failed: {reload_res.stderr.strip()}")
         return
 
     target_dir = agents_dir or LAUNCH_AGENTS

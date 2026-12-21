@@ -3,16 +3,17 @@
 Guarantees:
 - Persistent profile at ``~/.camoufox/linkedin`` (configurable in ``browser.profile_dir``)
   guarded by a non-blocking ``fcntl.flock`` lock so concurrent runs never corrupt the profile.
-- Explicit SOCKS5 egress via ``garaz-socks`` (``socks5://127.0.0.1:1080``) so the OVH IP
-  never touches LinkedIn.
+- Strict SOCKS5 egress via ``garaz-socks`` (``socks5://127.0.0.1:1080``) so the OVH IP
+  never touches LinkedIn and arbitrary proxies are rejected.
 - IPv4-only DNS preference (``network.dns.disableIPv6: True``, ``network.proxy.socks_remote_dns: False``,
   ``network.http.http3.enabled: False``) so Firefox resolves IPv4 A records before sending them through
   the IPv4-only garage SSH SOCKS5 tunnel, preventing 45s IPv6 connection timeouts.
+- Stable Linux Firefox fingerprint atomically persisted under lock at
+  ``<profile_dir>/.camoufox-fingerprint.json`` (``os="linux"``, ``window=(1440, 900)``,
+  ``canvas_noise=False``) so LinkedIn never sees random OS/GPU fingerprint rotation across sessions.
 - Linux keyboard shortcuts (``Control+a`` instead of macOS ``Meta+a``).
-- Stable Linux Firefox fingerprint persisted at ``<profile_dir>/.camoufox-fingerprint.json``
-  (``os="linux"``, ``window=(1440, 900)``, ``canvas_noise=False``) so LinkedIn never sees
-  random OS/GPU fingerprint rotation across sessions (which triggers session revocation).
-- Checkpoint / CAPTCHA / soft-warning detection: NEVER bypasses security gates.
+- Checkpoint / CAPTCHA / soft-warning detection across URL, title, body, alerts, dialogs,
+  and challenge iframes: NEVER bypasses security gates.
 - Clean context teardown so zero orphan Firefox processes remain.
 """
 
@@ -21,10 +22,12 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import json
+import os
 import random
 import socket
 import subprocess
 import sys
+import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -60,7 +63,10 @@ CHECKPOINT_TEXT_MARKERS = (
     "zaloguj się na linkedin",
 )
 
-ALLOWED_PROXY_SCHEMES = ("socks5", "socks5h", "http", "https")
+APPROVED_PROXY_SCHEMES = ("socks5", "socks5h")
+APPROVED_PROXY_HOSTS = ("127.0.0.1", "localhost")
+APPROVED_PROXY_PORT = 1080
+REEXEC_ENV_VAR = "LINKEDIN_AGENT_CAMOUFOX_REEXEC"
 
 
 class BrowserError(RuntimeError):
@@ -78,20 +84,26 @@ def select_all_shortcut(platform: str | None = None) -> str:
 
 
 def validate_proxy_server(proxy_server: str) -> tuple[str, int]:
-    """Validate proxy URL and return ``(host, port)``. Rejects empty or non-proxy URLs."""
+    """Validate proxy URL against the approved garaz-socks endpoint (socks5[h]://127.0.0.1:1080)."""
     raw = (proxy_server or "").strip()
     if not raw:
         raise BrowserError("browser.proxy_server is empty; refusing to launch Camoufox without garaz-socks proxy")
     parts = urlsplit(raw)
-    if parts.scheme.lower() not in ALLOWED_PROXY_SCHEMES:
-        raise BrowserError(f"Unsupported proxy scheme in {raw!r}; expected one of {ALLOWED_PROXY_SCHEMES}")
+    if parts.scheme.lower() not in APPROVED_PROXY_SCHEMES:
+        raise BrowserError(
+            f"Unsupported proxy scheme in {raw!r}; only {APPROVED_PROXY_SCHEMES} via garaz-socks is allowed"
+        )
     if not parts.hostname or parts.port is None:
         raise BrowserError(f"Proxy URL must include host and port, got {raw!r}")
+    if parts.hostname.lower() not in APPROVED_PROXY_HOSTS or parts.port != APPROVED_PROXY_PORT:
+        raise BrowserError(
+            f"Unapproved proxy endpoint {raw!r}; LinkedIn on Linux must exit via garaz-socks (127.0.0.1:1080)"
+        )
     return parts.hostname, parts.port
 
 
 def check_proxy_reachable(proxy_server: str, timeout: float = 2.0) -> tuple[bool, str]:
-    """Verify the configured proxy (default garaz-socks 127.0.0.1:1080) accepts TCP connections."""
+    """Verify the approved garaz-socks proxy accepts TCP connections."""
     try:
         host, port = validate_proxy_server(proxy_server)
     except BrowserError as exc:
@@ -125,15 +137,26 @@ def profile_lock(profile_dir: Path) -> Iterator[Path]:
             fcntl.flock(fh, fcntl.LOCK_UN)
 
 
-def detect_checkpoint(url: str, title: str, body_text: str) -> str | None:
+def detect_checkpoint(
+    url: str,
+    title: str,
+    body_text: str,
+    *,
+    alert_text: str = "",
+    has_challenge_frame: bool = False,
+) -> str | None:
     """Return a human-readable checkpoint/soft-warning reason if detected, else None."""
+    if has_challenge_frame:
+        return f"Challenge/CAPTCHA iframe detected on {url}"
     low_url = (url or "").lower()
     for marker in CHECKPOINT_URL_MARKERS:
         if marker in low_url:
             return f"URL matched security/login gate ({marker}): {url}"
-    combined = f"{title or ''}\n{(body_text or '')[:1500]}".lower()
+    body = body_text or ""
+    # Inspect head, tail, and any visible alert/dialog text so toasts below long feeds are caught.
+    sampled = f"{title or ''}\n{body[:2000]}\n{body[-1500:] if len(body) > 2000 else ''}\n{alert_text or ''}".lower()
     for marker in CHECKPOINT_TEXT_MARKERS:
-        if marker in combined:
+        if marker in sampled:
             return f"Page text matched checkpoint/soft-warning ({marker})"
     return None
 
@@ -144,10 +167,9 @@ def fingerprint_path_for(profile_dir: Path) -> Path:
 
 
 def load_or_create_fingerprint(profile_dir: Path) -> dict[str, Any] | None:
-    """Load a persisted Linux Firefox fingerprint or generate and save one once.
+    """Load a persisted Linux Firefox fingerprint or atomically generate and save one once.
 
-    Pinning the fingerprint prevents Camoufox from rotating OS/GPU/UA across launches,
-    which otherwise causes LinkedIn to invalidate the session cookie.
+    Must be called while holding ``profile_lock(profile_dir)``.
     """
     fp_path = fingerprint_path_for(profile_dir)
     if fp_path.exists():
@@ -163,7 +185,16 @@ def load_or_create_fingerprint(profile_dir: Path) -> dict[str, Any] | None:
         return None
     fp = generate_fingerprint(os="linux", window=(1440, 900))
     fp_path.parent.mkdir(parents=True, exist_ok=True)
-    fp_path.write_text(json.dumps(fp, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    fd, tmp_name = tempfile.mkstemp(prefix=".camoufox-fp-", suffix=".tmp", dir=str(fp_path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(fp, fh, ensure_ascii=False, indent=2)
+            fh.write("\n")
+        os.replace(tmp_name, fp_path)
+    except Exception:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_name)
+        raise
     return fp
 
 
@@ -203,7 +234,12 @@ def camoufox_importable() -> bool:
 
 
 def reexec_under_camoufox(cfg: Config, paths: Paths, argv: list[str]) -> int:
-    """Run ``bin/li browser ...`` under ``camoufox-python`` when called from system Python."""
+    """Run ``bin/li browser ...`` once under ``camoufox-python`` when called from system Python."""
+    if os.environ.get(REEXEC_ENV_VAR) == "1":
+        raise BrowserError(
+            f"camoufox could not be imported even after re-execing under {cfg.browser.camoufox_bin!r}; "
+            "check the Camoufox Python virtualenv"
+        )
     camoufox_bin = find_cli(cfg.browser.camoufox_bin)
     if not camoufox_bin:
         raise BrowserError(
@@ -213,8 +249,9 @@ def reexec_under_camoufox(cfg: Config, paths: Paths, argv: list[str]) -> int:
     cli_path = Path(__file__).resolve().parents[2] / "bin" / "li"
     if not cli_path.exists():
         cli_path = paths.root / "bin" / "li"
+    env = {**os.environ, REEXEC_ENV_VAR: "1"}
     cmd = [camoufox_bin, str(cli_path), "browser", *argv]
-    res = subprocess.run(cmd, check=False)
+    res = subprocess.run(cmd, env=env, check=False)
     return res.returncode
 
 
@@ -231,17 +268,38 @@ def camoufox_session(cfg: Config) -> Iterator[tuple[Any, Any]]:
             "camoufox Python package is not installed in this interpreter; run via camoufox-python"
         ) from exc
 
-    kwargs = build_camoufox_kwargs(cfg)
-    with profile_lock(cfg.browser.resolved_profile_dir), Camoufox(**kwargs) as ctx:
-        page = ctx.pages[0] if ctx.pages else ctx.new_page()
-        yield ctx, page
+    # Acquire profile_lock BEFORE building kwargs (which reads/writes .camoufox-fingerprint.json).
+    with profile_lock(cfg.browser.resolved_profile_dir):
+        kwargs = build_camoufox_kwargs(cfg)
+        with Camoufox(**kwargs) as ctx:
+            page = ctx.pages[0] if ctx.pages else ctx.new_page()
+            yield ctx, page
 
 
 def _ensure_no_checkpoint(page: Any) -> None:
-    body_text = ""
-    with contextlib.suppress(Exception):
-        body_text = page.evaluate("() => (document.body && document.body.innerText || '').slice(0, 1500)")
-    reason = detect_checkpoint(page.url, page.title(), body_text)
+    try:
+        snap = page.evaluate(
+            """() => {
+            const body = document.body ? (document.body.innerText || '') : '';
+            const alerts = Array.from(
+                document.querySelectorAll('[role="alert"], [role="dialog"], .artdeco-toast-item')
+            ).map(el => (el.innerText || '').trim()).filter(Boolean).join('\\n');
+            const frames = Array.from(document.querySelectorAll('iframe')).some(f => {
+                const src = (f.getAttribute('src') || '').toLowerCase();
+                return src.includes('captcha') || src.includes('challenge') || src.includes('arkose');
+            });
+            return { body, alerts, frames };
+        }"""
+        )
+    except Exception as exc:
+        raise BrowserError(f"Failed to inspect page for checkpoint/alerts: {exc}") from exc
+    reason = detect_checkpoint(
+        page.url,
+        page.title(),
+        snap.get("body", ""),
+        alert_text=snap.get("alerts", ""),
+        has_challenge_frame=bool(snap.get("frames")),
+    )
     if reason:
         raise CheckpointDetected(reason)
 
@@ -287,7 +345,7 @@ def check_ip(cfg: Config) -> dict[str, Any]:
 
 
 def check_session(cfg: Config) -> dict[str, Any]:
-    """Verify authenticated LinkedIn session in ~/.camoufox/linkedin."""
+    """Verify authenticated LinkedIn session in ~/.camoufox/linkedin using positive evidence."""
     with camoufox_session(cfg) as (_, page):
         _goto_with_retry(page, "https://www.linkedin.com/feed/", timeout=45000)
         page.wait_for_timeout(4000)
@@ -299,9 +357,6 @@ def check_session(cfg: Config) -> dict[str, Any]:
             const posts = document.querySelectorAll(
                 'div[role="listitem"][componentkey*="update-card"], [data-urn*="urn:li:activity"]'
             );
-            const startPost = document.querySelector(
-                'button.share-box-feed-entry__trigger, button, [role="button"]'
-            );
             const hasStartPost = Array.from(document.querySelectorAll('button, [role="button"]')).some(el => {
                 const t = (el.innerText || '').trim();
                 return t === 'Start a post' || t === 'Zacznij publikację';
@@ -310,12 +365,15 @@ def check_session(cfg: Config) -> dict[str, Any]:
                 profile_name: meImg ? meImg.getAttribute('alt') : null,
                 profile_url: profileLink ? profileLink.getAttribute('href') : null,
                 feed_items: posts.length,
-                start_post_visible: hasStartPost || !!startPost,
+                start_post_visible: hasStartPost,
             };
         }"""
         )
+        has_identity = bool(info.get("profile_name") or (info.get("profile_url") and "/in/" in info["profile_url"]))
+        has_feed_surface = bool(info.get("feed_items", 0) > 0 or info.get("start_post_visible"))
+        logged_in = ("/feed" in page.url) and has_identity and has_feed_surface
         return {
-            "logged_in": True,
+            "logged_in": logged_in,
             "url": page.url,
             "title": page.title(),
             **info,
@@ -490,17 +548,19 @@ def react_to_post(cfg: Config, url: str, *, dry: bool = True) -> dict[str, Any]:
         aria = btn.get_attribute("aria-label") or ""
         if not dry:
             btn.scroll_into_view_if_needed()
+            _ensure_no_checkpoint(page)
             btn.click()
             page.wait_for_timeout(1200)
             _ensure_no_checkpoint(page)
         return {"url": page.url, "aria": aria, "dry": dry, "clicked": not dry}
 
 
-def comment_on_post(cfg: Config, url: str, text_file: Path, *, dry: bool = True) -> dict[str, Any]:
-    """Type a finalized comment on ``url`` character-by-character; submit only when ``dry=False``."""
-    text = text_file.read_text(encoding="utf-8").strip()
-    if not text:
-        raise BrowserError(f"Comment text file is empty: {text_file}")
+def comment_on_post(cfg: Config, url: str, text: str, *, dry: bool = True) -> dict[str, Any]:
+    """Type verified ``text`` on ``url`` character-by-character; submit and verify when ``dry=False``."""
+    cleaned = text.strip()
+    if not cleaned:
+        raise BrowserError("Comment text is empty")
+    snippet = cleaned[:40]
     with camoufox_session(cfg) as (_, page):
         _goto_with_retry(page, url, timeout=45000)
         page.wait_for_timeout(3500)
@@ -514,27 +574,51 @@ def comment_on_post(cfg: Config, url: str, text_file: Path, *, dry: bool = True)
         ).first
         editor.wait_for(state="visible", timeout=10000)
         editor.click()
-        page.keyboard.type(text, delay=_typing_delay(cfg))
+        page.keyboard.type(cleaned, delay=_typing_delay(cfg))
         if dry:
             _clear_active_editor(page)
-            return {"url": page.url, "dry": True, "submitted": False, "chars": len(text)}
+            return {"url": page.url, "dry": True, "submitted": False, "chars": len(cleaned)}
+        _ensure_no_checkpoint(page)
         submit = page.locator(
             "button.comments-comment-box__submit-button, "
-            "button:has-text('Comment'):not([aria-label='Comment']), "
-            "button:has-text('Skomentuj'):not([aria-label='Skomentuj'])"
+            "button:text-is('Comment'), button:text-is('Skomentuj')"
         ).first
         submit.wait_for(state="visible", timeout=10000)
         submit.click()
-        page.wait_for_timeout(2500)
+        page.wait_for_timeout(3000)
         _ensure_no_checkpoint(page)
-        return {"url": page.url, "dry": False, "submitted": True, "chars": len(text)}
+        confirmation = page.evaluate(
+            """(snippet) => {
+            const items = Array.from(document.querySelectorAll(
+                'article[data-id*="comment"], div[data-id*="comment"], [data-urn*="comment"], article, div'
+            ));
+            for (const el of items) {
+                if (el.getAttribute('contenteditable') === 'true') continue;
+                const txt = (el.innerText || '').trim();
+                if (txt.includes(snippet) && txt.length < 2500) {
+                    const urn = el.getAttribute('data-id') || el.getAttribute('data-urn') || null;
+                    return { visible: true, comment_id: urn };
+                }
+            }
+            return { visible: false, comment_id: null };
+        }""",
+            snippet,
+        )
+        return {
+            "url": page.url,
+            "dry": False,
+            "submitted": bool(confirmation.get("visible")),
+            "uncertain": not bool(confirmation.get("visible")),
+            "comment_id": confirmation.get("comment_id"),
+            "chars": len(cleaned),
+        }
 
 
-def publish_post(cfg: Config, text_file: Path, *, dry: bool = True) -> dict[str, Any]:
-    """Open 'Start a post', type finalized text char-by-char; submit only when ``dry=False``."""
-    text = text_file.read_text(encoding="utf-8").strip()
-    if not text:
-        raise BrowserError(f"Post text file is empty: {text_file}")
+def publish_post(cfg: Config, text: str, *, dry: bool = True) -> dict[str, Any]:
+    """Open 'Start a post', type verified ``text`` char-by-char; submit inside dialog and verify."""
+    cleaned = text.strip()
+    if not cleaned:
+        raise BrowserError("Post text is empty")
     with camoufox_session(cfg) as (_, page):
         _goto_with_retry(page, "https://www.linkedin.com/feed/", timeout=45000)
         page.wait_for_timeout(4000)
@@ -545,19 +629,44 @@ def publish_post(cfg: Config, text_file: Path, *, dry: bool = True) -> dict[str,
         ).first
         start_btn.click()
         page.wait_for_timeout(2000)
-        editor = page.locator(
+        dialog = page.locator("div[role='dialog']").first
+        dialog.wait_for(state="visible", timeout=10000)
+        editor = dialog.locator(
             "div[role='textbox'][contenteditable='true'], div.ql-editor[contenteditable='true']"
         ).first
         editor.wait_for(state="visible", timeout=10000)
         editor.click()
-        page.keyboard.type(text, delay=_typing_delay(cfg))
+        page.keyboard.type(cleaned, delay=_typing_delay(cfg))
         if dry:
             _clear_active_editor(page)
             page.keyboard.press("Escape")
-            return {"url": page.url, "dry": True, "submitted": False, "chars": len(text)}
-        submit = page.locator("button:has-text('Post'), button:has-text('Opublikuj')").first
+            return {"url": page.url, "dry": True, "submitted": False, "chars": len(cleaned)}
+        _ensure_no_checkpoint(page)
+        submit = dialog.locator(
+            "button.share-actions__primary-action, button:text-is('Post'), button:text-is('Opublikuj')"
+        ).first
         submit.wait_for(state="visible", timeout=10000)
         submit.click()
-        page.wait_for_timeout(3500)
+        dialog_closed = False
+        with contextlib.suppress(Exception):
+            dialog.wait_for(state="hidden", timeout=15000)
+            dialog_closed = True
+        page.wait_for_timeout(2000)
         _ensure_no_checkpoint(page)
-        return {"url": page.url, "dry": False, "submitted": True, "chars": len(text)}
+        post_url = page.evaluate(
+            """() => {
+            const toastLink = document.querySelector(
+                '.artdeco-toast-item a[href*="/feed/update/"], a[href*="/posts/"], a:has-text("View post")'
+            );
+            return toastLink ? toastLink.getAttribute('href') : null;
+        }"""
+        )
+        confirmed = dialog_closed or bool(post_url)
+        return {
+            "url": post_url or page.url,
+            "post_url": post_url,
+            "dry": False,
+            "submitted": confirmed,
+            "uncertain": not confirmed,
+            "chars": len(cleaned),
+        }
