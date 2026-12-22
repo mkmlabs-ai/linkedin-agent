@@ -42,7 +42,7 @@ function article(id, author, own, text) {
   a.querySelector('p').textContent = text;
   a.querySelectorAll('button')[1].onclick = () => {
     const f = form(mode === 'wrongeditor' ? 'Someone Else ' : author + ' ', t => publish(t, id));
-    a.append(f); const ed = f.firstElementChild; ed.focus();
+    a.append(f); const ed = f.firstElementChild; if (mode === 'nofocus') return; ed.focus();
     getSelection().selectAllChildren(ed); getSelection().collapseToEnd();
   };
   return a;
@@ -50,6 +50,8 @@ function article(id, author, own, text) {
 function publish(text, parent) {
   if (mode.includes('draftonly')) return;
   if (mode === 'vanish') { list.append(article(900, 'Jan Owner', true, text)); return; }
+  if (mode === 'cut') text = text.slice(0, 40);
+  if (mode === 'elsewhere') parent = 10;
   db.own.push({ id: 900 + db.own.length, text, parent }); save(); location.reload();
 }
 if (mode === 'old') {
@@ -67,6 +69,7 @@ composer.append(form('', t => publish(t, null)));
 list.append(article(10, 'Anna Test', false, 'Pierwszy komentarz'), article(11, 'Piotr Test', false, 'Drugi komentarz'));
 if (mode.includes('quoted')) list.append(article(12, 'Ewa Test', false, 'Limit na jeden adres niewiele daje. ' +
   'Liczyłbym próby na konto.'));
+if (mode === 'nested') list.lastElementChild.prepend(article(13, 'Ola Test', false, 'Odpowiedź'));
 for (const c of db.own) {
   const host = c.parent ? document.querySelector(`[data-id$=",${c.parent})"]`) : list;
   host.append(article(c.id, 'Jan Owner', true, c.text));
@@ -107,8 +110,8 @@ def test_react_new_layout_is_confirmed_after_reload_and_never_toggled_back(linke
     assert browser.react_to_post(cfg, BASE, dry=True)["aria"] == "React Like"
     assert linkedin.db().get("clicks", 0) == 0
     clicks = []
-    res = browser.react_to_post(cfg, BASE, dry=False, on_submit=lambda: clicks.append(1))
-    assert res["confirmed"] and res["after"] == "Unreact Like" and clicks == [1]
+    res = browser.react_to_post(cfg, BASE, dry=False, on_submit=clicks.append)
+    assert res["confirmed"] and res["after"] == "Unreact Like" and clicks == [BASE]
     with pytest.raises(browser.BrowserError, match="already has"):
         browser.react_to_post(cfg, BASE, dry=False)
     assert linkedin.db()["liked"] is True
@@ -138,7 +141,7 @@ def test_comment_uses_the_form_button_and_is_confirmed(linkedin, cfg):
     assert linkedin.db()["clicks"] == 1
 
 
-@pytest.mark.parametrize("mode", ["draftonly", "vanish", "quoted-draftonly"])
+@pytest.mark.parametrize("mode", ["draftonly", "vanish", "quoted-draftonly", "cut", "elsewhere"])
 def test_comment_false_success_is_uncertain(linkedin, cfg, mode):
     """Unsent text in the editor, a comment gone after reload, or a stranger's quote is not a publication."""
     with pytest.raises(browser.UncertainResult):
@@ -158,8 +161,10 @@ def test_dry_comment_and_reply_clear_the_editor_and_never_click(linkedin, cfg):
     assert linkedin.db().get("clicks", 0) == 0
 
 
-def test_reply_goes_to_the_chosen_comment(linkedin, cfg):
-    res = browser.reply_to_comment(cfg, BASE, TEXT, anchor="Drugi komentarz", dry=False)
+@pytest.mark.parametrize("mode", ["nested", "nofocus"])
+def test_reply_goes_to_the_chosen_comment(linkedin, cfg, mode):
+    """Also when a nested reply sits before the comment's own button or the editor gets no focus."""
+    res = browser.reply_to_comment(cfg, f"{BASE}?mode={mode}", TEXT, anchor="Drugi komentarz", dry=False)
     assert res["submitted"] and linkedin.db()["own"][0]["parent"] == 11
 
 
@@ -168,7 +173,7 @@ def test_reply_refuses_ambiguous_target_and_foreign_editor(linkedin, cfg):
         browser.reply_to_comment(cfg, BASE, TEXT, anchor="komentarz", dry=False)
     with pytest.raises(browser.BrowserError, match="permalink"):
         browser.reply_to_comment(cfg, BASE, TEXT, dry=False)
-    with pytest.raises(browser.BrowserError, match="does not mention"):
+    with pytest.raises(browser.BrowserError, match="No reply editor"):
         browser.reply_to_comment(cfg, BASE + "?mode=wrongeditor", TEXT, anchor="Drugi komentarz", dry=False)
     assert linkedin.db().get("clicks", 0) == 0
 
@@ -192,7 +197,7 @@ def test_cli_uncertain_result_fails_and_is_never_repeated(paths, write_config, m
 
     def click_without_confirmation(*args, on_submit, **kwargs):
         calls.append(kwargs["dry"])
-        on_submit()
+        on_submit("comment:11" if action == "reply" else BASE)
         raise browser.UncertainResult("not visible")
 
     monkeypatch.setattr(browser, "camoufox_importable", lambda: True)
@@ -203,7 +208,8 @@ def test_cli_uncertain_result_fails_and_is_never_repeated(paths, write_config, m
     assert "UNCERTAIN" in capsys.readouterr().err
     assert cli.main(argv) == 2
     assert "already clicked" in capsys.readouterr().err
-    assert calls == [False]
+    assert len(calls) == (2 if action == "reply" else 1)
+    assert len(paths.submits.read_text().splitlines()) == 1
 
 
 def test_cli_reply_needs_gate_and_intent(paths, write_config):
@@ -215,3 +221,24 @@ def test_cli_reply_needs_gate_and_intent(paths, write_config):
     row = {"status": "ok", "sha256": sha256_text(TEXT), "kind": "reply", "engine": "opus"}
     paths.textgate.write_text(json.dumps(row) + "\n", encoding="utf-8")
     assert cli.main(argv) == 2
+
+
+def test_stop_set_while_typing_blocks_the_click(paths, write_config, monkeypatch):
+    write_config(mode="live")
+    Store(paths).record_intent("like", BASE)
+
+    def stop_then_submit(*args, on_submit, **kwargs):
+        paths.stop.write_text("stop")
+        on_submit(BASE)
+        raise AssertionError("clicked despite STOP")
+
+    monkeypatch.setattr(browser, "camoufox_importable", lambda: True)
+    monkeypatch.setattr(browser, "react_to_post", stop_then_submit)
+    assert cli.main(["browser", "react", "--url", BASE]) == 2
+    assert not paths.submits.exists()
+
+
+def test_text_comparison_keeps_words_and_paragraphs():
+    assert browser._lines("a  b\n\n\nc") == browser._lines("a b\nc")
+    assert browser._lines("ab\nc") != browser._lines("a b\nc")
+    assert browser._lines("a b c") != browser._lines("a b\nc")

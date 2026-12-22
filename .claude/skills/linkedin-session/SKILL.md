@@ -126,7 +126,7 @@ for the owner.
    2-3 sentence paragraphs, max 2 hashtags, zero links in body, zero em/en-dashes.
 4. Save to `data/drafts/<YYYY-MM-DD>-post.md` and run `bin/li finalize --kind post --draft <file>`.
 5. Record pre-publish intent: `bin/li intent post --url draft`.
-6. If today's plan entry has `video:` or `image:`, attach that file in the composer.
+6. If today's plan entry has `video:` or `image:`, attach that file in the composer (macOS). `bin/li browser post` cannot attach files: on Linux skip such a post before recording the intent and write it under `Problemy:`.
    - live: Linux `bin/li browser post --text-file <final-file>`; macOS: Start a post -> type exact `*.final.txt` -> Publish -> wait until visible -> capture real URL.
    - dry_run: stop before Publish, close and discard.
 7. `bin/li log post --url <url-or-"draft"> --text-file <final-file> [--proof-id <id>]`.

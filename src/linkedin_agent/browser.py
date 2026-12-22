@@ -679,19 +679,35 @@ _ARTICLES_JS = """() => Array.from(document.querySelectorAll('article')).map((el
         const t = inner.innerText || '';
         if (t.trim()) text = text.replace(t, () => ' ');
     }
-    text = text.replace(/\\s+/g, ' ').trim();
+    const lines = text.split('\\n').map(l => l.replace(/\\s+/g, ' ').trim()).filter(Boolean);
+    const outer = el.parentElement ? el.parentElement.closest('article') : null;
+    let depth = 1;
+    for (let p = outer; p; p = p.parentElement ? p.parentElement.closest('article') : null) depth++;
     return {
         index,
+        depth,
+        parent: outer ? outer.getAttribute('data-id') || outer.getAttribute('data-urn') : null,
         id: el.getAttribute('data-id') || el.getAttribute('data-urn') || null,
-        text,
-        own: /•\\s*(You|Ty|Ja)(\\s|$)/.test(text.slice(0, 200)),
+        text: lines.join(' '),
+        // LinkedIn's own marker is the line right under the author's name.
+        own: /^(Premium )?• ?(You|Ty|Ja)$/.test(lines[1] || ''),
     };
 })"""
 
 
-def _squash(text: str) -> str:
-    """Drop all whitespace: the editor splits paragraphs differently than the draft file."""
-    return "".join(text.replace("\ufeff", "").replace("\u200b", "").split())
+def _lines(text: str) -> list[str]:
+    """Non-empty lines with single spaces: the editor only renders blank lines differently."""
+    clean = text.replace("\ufeff", "").replace("\u200b", "")
+    return [" ".join(line.split()) for line in clean.splitlines() if line.strip()]
+
+
+def _flat(text: str) -> str:
+    return " ".join(_lines(text))
+
+
+def _comment_number(urn: str | None) -> str:
+    """``urn:li:comment:(activity:1,22)`` -> ``22``; the post part may be activity, share or ugcPost."""
+    return (urn or "").rstrip(")").rpartition(",")[2] if "," in (urn or "") else ""
 
 
 def _open_post(page: Any, url: str) -> None:
@@ -716,9 +732,11 @@ def _expand_comments(page: Any) -> None:
 
 
 def _own_comments(page: Any, text: str | None = None) -> list[dict[str, Any]]:
-    """Return the owner's published comments, optionally only those starting with ``text``."""
-    snippet = _squash(text or "")[:60]
-    return [a for a in page.evaluate(_ARTICLES_JS) if a["own"] and snippet in _squash(a["text"])]
+    """Return the owner's published comments, optionally only those with the full ``text``."""
+    wanted = _flat(text or "")
+    return [
+        a for a in page.evaluate(_ARTICLES_JS) if a["own"] and _comment_number(a["id"]) and wanted in _flat(a["text"])
+    ]
 
 
 @contextmanager
@@ -749,7 +767,7 @@ def _find_react_button(page: Any) -> tuple[Any, str, bool]:
 
 
 def react_to_post(
-    cfg: Config, url: str, *, dry: bool = True, on_submit: Callable[[], None] | None = None
+    cfg: Config, url: str, *, dry: bool = True, on_submit: Callable[[str], None] | None = None
 ) -> dict[str, Any]:
     """Like a post once and confirm the reaction after a reload."""
     with camoufox_session(cfg) as (_, page):
@@ -763,7 +781,7 @@ def react_to_post(
         page.wait_for_timeout(random.randint(2500, 6000))
         _ensure_no_checkpoint(page)
         if on_submit:
-            on_submit()
+            on_submit(url)
         with _after_click("reaction"):
             btn.click()
             page.wait_for_timeout(2500)
@@ -791,37 +809,52 @@ def _find_thread_article(page: Any, url: str, anchor: str | None) -> dict[str, A
     """Return the single comment to answer, by ``commentUrn``/``replyUrn`` in the URL or by its text."""
     query = parse_qs(urlsplit(url).query)
     urn = (query.get("replyUrn") or query.get("commentUrn") or [""])[0]
-    # The same post is addressed as activity, share or ugcPost: only the comment number is stable.
-    number = urn.rstrip(")").rpartition(",")[2]
+    number = _comment_number(urn)
     articles = page.evaluate(_ARTICLES_JS)
-    by_urn = [a for a in articles if number and (a["id"] or "").endswith(f",{number})")]
+    by_urn = [a for a in articles if number and _comment_number(a["id"]) == number]
     if anchor:
-        found = [a for a in articles if _squash(anchor) in _squash(a["text"])]
+        found = [a for a in articles if _flat(anchor) in _flat(a["text"])]
         if number:
             found = [a for a in found if a in by_urn]
     elif number:
         found = by_urn
     else:
         raise BrowserError("Reply needs a comment permalink (commentUrn) or --anchor with the comment text")
+    found = [a for a in found if _comment_number(a["id"])]
     if len(found) != 1:
         raise BrowserError(f"Expected exactly one comment to answer, found {len(found)}; nothing was typed")
     return found[0]
 
 
-def _reply_editor(page: Any, url: str, anchor: str | None) -> tuple[Any, str]:
-    """Open the reply editor of one comment; return it with its prefilled mention."""
-    target = _find_thread_article(page, url, anchor)
-    btn = page.locator("article").nth(target["index"]).locator(_REPLY_BUTTON).first
+def _reply_editor(page: Any, target: dict[str, Any]) -> tuple[Any, str]:
+    """Open the reply editor of ``target``; return it with its prefilled mention."""
+    # Same article depth = the comment's own button, not one of a reply nested in it.
+    own_level = f"xpath=self::*[count(ancestor::article)={target['depth']}]"
+    btn = page.locator("article").nth(target["index"]).locator(_REPLY_BUTTON).locator(own_level).first
     label = btn.get_attribute("aria-label", timeout=9000) or ""
-    btn.click(timeout=9000)
-    page.wait_for_timeout(2000)
-    editor = page.locator(f"form {_EDITOR}:focus").first
-    editor.wait_for(state="visible", timeout=10000)
-    prefill = editor.inner_text()
-    # The mention proves that this editor belongs to the chosen comment.
-    if not _squash(prefill) or _squash(prefill) not in _squash(label):
-        raise BrowserError(f"Reply editor does not mention the comment's author ({prefill!r} vs {label!r})")
-    return editor, prefill
+    # The editor opens in the chosen comment or its thread; LinkedIn does not always focus it.
+    # Its prefilled mention, equal to the name on the clicked button, proves whom it answers.
+    editors = page.locator(f"article form {_EDITOR}")
+    for _ in range(2):
+        btn.click(timeout=9000)
+        for _ in range(12):
+            page.wait_for_timeout(500)
+            matching = []
+            for i in range(editors.count()):
+                editor = editors.nth(i)
+                host = editor.evaluate("e => e.closest('article').getAttribute('data-id')")
+                prefill = editor.inner_text()
+                if host in (target["id"], target["parent"]) and _flat(prefill) and _flat(prefill) in _flat(label):
+                    matching.append((editor, prefill))
+            if len(matching) > 1:
+                raise BrowserError("More than one open reply editor fits the chosen comment; nothing was typed")
+            if matching:
+                editor, prefill = matching[0]
+                if not editor.evaluate("e => e.contains(document.activeElement)"):
+                    editor.click()
+                    page.keyboard.press("Control+End")
+                return editor, prefill
+    raise BrowserError(f"No reply editor mentioning the comment's author opened ({label!r}); nothing was typed")
 
 
 def _write_and_submit(
@@ -832,7 +865,7 @@ def _write_and_submit(
     kind: str,
     dry: bool,
     anchor: str | None,
-    on_submit: Callable[[], None] | None,
+    on_submit: Callable[[str], None] | None,
 ) -> dict[str, Any]:
     cleaned = text.strip()
     if not cleaned:
@@ -841,17 +874,20 @@ def _write_and_submit(
         _open_post(page, url)
         _expand_comments(page)
         before = _own_comments(page)
+        target, submit_key = None, url
         if _own_comments(page, cleaned):
             raise BrowserError("This text is already published under the post; nothing was typed")
         if kind == "comment" and before and not dry:
             raise BrowserError("The owner already commented under this post; nothing was typed")
         if kind == "reply":
-            editor, prefill = _reply_editor(page, url, anchor)
+            target = _find_thread_article(page, url, anchor)
+            submit_key = f"comment:{_comment_number(target['id'])}"
+            editor, prefill = _reply_editor(page, target)
         else:
             editor, prefill = _post_editor(page), ""
             editor.scroll_into_view_if_needed()
             editor.click()
-            if _squash(editor.inner_text()):
+            if _flat(editor.inner_text()):
                 raise BrowserError("The comment editor already holds a draft; nothing was typed")
         try:
             for char in cleaned:
@@ -859,7 +895,7 @@ def _write_and_submit(
                 page.wait_for_timeout(_typing_delay(cfg))
             page.wait_for_timeout(1500)
             typed = editor.inner_text()
-            if _squash(typed) != _squash(prefill) + _squash(cleaned):
+            if _lines(typed) != _lines(f"{prefill.rstrip()} {cleaned}"):
                 raise BrowserError(f"Typed text does not match the approved text: {typed!r}")
             form = editor.locator("xpath=ancestor::form[1]")
             submit = form.locator(_SUBMIT_CLASS)
@@ -868,6 +904,8 @@ def _write_and_submit(
             if submit.count() != 1 or not submit.is_enabled():
                 raise BrowserError(f"Expected one active submit button in the editor's form, found {submit.count()}")
             _ensure_no_checkpoint(page)
+            if on_submit and not dry:
+                on_submit(submit_key)
         except BaseException:
             with contextlib.suppress(Exception):
                 editor.focus()
@@ -884,25 +922,24 @@ def _write_and_submit(
                 "submitted": False,
                 "submit_button": True,
                 "own_comments": len(before),
-                "editor_cleared": not _squash(editor.inner_text()),
+                "editor_cleared": not _flat(editor.inner_text()),
             }
-        if on_submit:
-            on_submit()
         with _after_click(kind):
             submit.click(timeout=9000)
             page.wait_for_timeout(5000)
             _ensure_no_checkpoint(page)
             _open_post(page, url)
             _expand_comments(page)
-            known = {a["id"] or a["text"] for a in before}
-            new = [a for a in _own_comments(page, cleaned) if (a["id"] or a["text"]) not in known]
+            known = {a["id"] for a in before}
+            threads = (target["id"], target["parent"]) if target else (None,)
+            new = [a for a in _own_comments(page, cleaned) if a["id"] not in known and a["parent"] in threads]
             if not new:
                 raise UncertainResult(f"{kind}: not visible under the post after reload")
         return {**result, "dry": False, "submitted": True, "comment_id": new[0]["id"]}
 
 
 def comment_on_post(
-    cfg: Config, url: str, text: str, *, dry: bool = True, on_submit: Callable[[], None] | None = None
+    cfg: Config, url: str, text: str, *, dry: bool = True, on_submit: Callable[[str], None] | None = None
 ) -> dict[str, Any]:
     """Type verified ``text`` in the post's comment form; submit once and confirm after a reload."""
     return _write_and_submit(cfg, url, text, kind="comment", dry=dry, anchor=None, on_submit=on_submit)
@@ -915,14 +952,14 @@ def reply_to_comment(
     *,
     anchor: str | None = None,
     dry: bool = True,
-    on_submit: Callable[[], None] | None = None,
+    on_submit: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """Answer one comment (permalink or ``anchor`` text); submit once and confirm after a reload."""
     return _write_and_submit(cfg, url, text, kind="reply", dry=dry, anchor=anchor, on_submit=on_submit)
 
 
 def publish_post(
-    cfg: Config, text: str, *, dry: bool = True, on_submit: Callable[[], None] | None = None
+    cfg: Config, text: str, *, dry: bool = True, on_submit: Callable[[str], None] | None = None
 ) -> dict[str, Any]:
     """Open 'Start a post', type verified ``text`` char-by-char; submit inside dialog and verify."""
     cleaned = text.strip()
@@ -956,7 +993,7 @@ def publish_post(
         ).first
         submit.wait_for(state="visible", timeout=10000)
         if on_submit:
-            on_submit()
+            on_submit("draft")
         with _after_click("post"):
             submit.click()
             dialog_closed = False

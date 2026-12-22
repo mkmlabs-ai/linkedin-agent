@@ -264,7 +264,7 @@ def cmd_schedule(paths: Paths, a: argparse.Namespace) -> int:
     return 0
 
 
-def _enforce_live_browser_guards(paths: Paths, cfg, action: str, url: str, sha: str = "") -> None:
+def _enforce_live_browser_guards(paths: Paths, cfg, action: str, url: str, sha: str = "", *, target: str = "") -> None:
     """Enforce STOP file, limits, and pre-publish intent before any live browser submission."""
     if paths.stop.exists():
         raise RuntimeError("STOP file is present; refusing live browser action")
@@ -281,7 +281,7 @@ def _enforce_live_browser_guards(paths: Paths, cfg, action: str, url: str, sha: 
     u = usage(cfg, store.entries(), store.session())
     if not u.allows(action):
         raise RuntimeError(f"Action limit reached for live {action}; refusing to publish")
-    if store.was_submitted(action, url, sha):
+    if store.was_submitted(action, target or url, sha):
         raise RuntimeError(f"Live {action} was already clicked once for this target; refusing to repeat it")
 
 
@@ -304,9 +304,12 @@ def cmd_browser(paths: Paths, a: argparse.Namespace) -> int:
             target_url = getattr(a, "url", "draft")
             _enforce_live_browser_guards(paths, cfg, state_action, target_url, sha)
 
-    def on_submit() -> None:
-        # Written right before the public click, so even a crash cannot lead to a second one.
-        Store(paths).record_submit("like" if action == "react" else action, getattr(a, "url", "draft"), sha)
+    def on_submit(target: str) -> None:
+        # Runs under the browser profile lock right before the public click: STOP, limits and
+        # earlier clicks are checked again, and even a crash cannot lead to a second click.
+        kind = "like" if action == "react" else action
+        _enforce_live_browser_guards(paths, cfg, kind, getattr(a, "url", "draft"), sha, target=target)
+        Store(paths).record_submit(kind, target, sha)
 
     if not browser.camoufox_importable():
         return browser.reexec_under_camoufox(cfg, paths, a.browser_argv)

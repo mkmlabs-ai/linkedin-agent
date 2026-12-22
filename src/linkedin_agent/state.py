@@ -112,20 +112,18 @@ class Store:
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")
         return row
 
-    def record_submit(self, action: str, url: str, sha: str = "") -> None:
+    def record_submit(self, action: str, target: str, sha: str = "") -> None:
         """Remember a public click before it happens (see ``was_submitted``)."""
-        row = {"ts": now_iso(), "action": action, "url": url, "sha256": sha}
+        row = {"ts": now_iso(), "action": action, "target": target, "sha256": sha}
         with self.paths.submits.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")
 
-    def was_submitted(self, action: str, url: str, sha: str = "") -> bool:
-        """Whether this action was already clicked: per post for like and comment, per text for reply and post."""
-        by_text = action in ("reply", "post")
-        return any(
-            row.get("action") == action
-            and (row.get("sha256") == sha if by_text else normalize_url(row.get("url") or "") == normalize_url(url))
-            for row in _read_jsonl_rows(self.paths.submits)
-        )
+    def was_submitted(self, action: str, target: str, sha: str = "") -> bool:
+        """Whether this action was already clicked on this post (like, comment) or comment (reply); posts go by text."""
+        rows = [row for row in _read_jsonl_rows(self.paths.submits) if row["action"] == action]
+        if action == "post":
+            return any(row.get("sha256") == sha for row in rows)
+        return any(normalize_url(row.get("target") or "") == normalize_url(target) for row in rows)
 
     def session(self) -> dict[str, Any]:
         try:
