@@ -491,7 +491,15 @@ def test_review_regressions_p1_and_p2(paths, write_config, tmp_path):
     from linkedin_agent.textgate import sha256_text
 
     paths.textgate.write_text(
-        json.dumps({"status": "ok", "kind": "followup", "sha256": sha256_text("Szkic wiadomości po rozmowie.")}) + "\n"
+        json.dumps(
+            {
+                "status": "ok",
+                "engine": "opus",
+                "kind": "followup",
+                "sha256": sha256_text("Szkic wiadomości po rozmowie."),
+            }
+        )
+        + "\n"
     )
     ok_post, _, reason_post = verify_gated_file(paths, str(f), expected_kind="post")
     assert not ok_post and "kind=post" in reason_post
@@ -605,3 +613,24 @@ def test_review_regressions_p1_and_p2(paths, write_config, tmp_path):
         assert res_two.rc == EXIT_OK
     checks = {c.name: c for c in doctor.run_checks(paths)}
     assert checks["limits"].ok is True
+
+
+def test_runner_agent_and_effort_are_pinned():
+    for bad in ({"agent": "other"}, {"effort": "high"}):
+        with pytest.raises(ConfigError):
+            parse_config({"runner": bad})
+
+
+def test_text_finalized_by_retired_engine_is_ungated(tmp_path):
+    from types import SimpleNamespace
+
+    from linkedin_agent.textgate import sha256_text, verify_gated_file
+
+    f = tmp_path / "t.txt"
+    f.write_text("Tekst", encoding="utf-8")
+    log = tmp_path / "textgate.jsonl"
+    row = {"status": "ok", "sha256": sha256_text("Tekst"), "kind": "post", "engine": "gemini"}
+    log.write_text(json.dumps(row) + "\n", encoding="utf-8")
+    assert not verify_gated_file(SimpleNamespace(textgate=log), str(f))[0]
+    log.write_text(json.dumps({**row, "engine": "opus"}) + "\n", encoding="utf-8")
+    assert verify_gated_file(SimpleNamespace(textgate=log), str(f))[0]

@@ -365,9 +365,11 @@ def verify_gated_file(
     text_file: str | None,
     *,
     expected_kind: str | None = None,
+    expected_engine: str = "opus",
 ) -> tuple[bool, str, str]:
     """Verify ``text_file`` matches an approved ``status=ok`` entry in ``data/textgate.jsonl``
-    with matching ``kind`` (when ``expected_kind`` is specified).
+    with matching ``kind`` (when ``expected_kind`` is specified),
+    produced by ``expected_engine`` (texts finalized by the retired Gemini engine must be finalized again).
 
     Returns ``(ok, sha256_or_empty, reason)``.
     """
@@ -392,6 +394,8 @@ def verify_gated_file(
             continue
         if row.get("status") == "ok" and row.get("sha256") == digest:
             if expected_kind and row.get("kind") != expected_kind:
+                continue
+            if row.get("engine") != expected_engine:
                 continue
             return True, digest, "OK"
 

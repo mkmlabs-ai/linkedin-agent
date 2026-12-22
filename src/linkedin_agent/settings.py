@@ -388,6 +388,10 @@ def parse_config(data: dict[str, Any]) -> Config:
         raise ConfigError(f"runner.claude_bin: must be 'claude' (Antigravity is banned), got {runner.claude_bin!r}")
     if runner.model != "claude-opus-5-6":
         raise ConfigError(f"runner.model: must be 'claude-opus-5-6', got {runner.model!r}")
+    if runner.agent != "linkedin-operator":
+        raise ConfigError(f"runner.agent: must be 'linkedin-operator', got {runner.agent!r}")
+    if runner.effort != "medium":
+        raise ConfigError(f"runner.effort: must be 'medium', got {runner.effort!r}")
 
     b = raw["browser"]
     backend = str(b.get("backend", "auto"))

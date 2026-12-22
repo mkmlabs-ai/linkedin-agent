@@ -265,3 +265,11 @@ def test_alert_quotes_only_this_runs_log(paths):
     runner(paths, fake, notify_error=lambda c, t, d: alerts.append(d) or True)("morning", now=True)
     assert "=== end exit=0" in alerts[0] and "OLD RUN LINE" not in alerts[0]
     assert "OLD RUN LINE" not in (paths.reports / "2026-10-30-morning.txt").read_text()
+
+
+def test_agent_env_drops_api_overrides_and_nested_session_marker(tmp_path):
+    from linkedin_agent.runner import agent_env
+
+    env = agent_env({"ANTHROPIC_API_KEY": "x", "CLAUDECODE": "1", "CLAUDE_CONFIG_DIR": str(tmp_path), "PATH": "/bin"})
+    assert "ANTHROPIC_API_KEY" not in env and "CLAUDECODE" not in env
+    assert env["CLAUDE_CONFIG_DIR"] == str(tmp_path)

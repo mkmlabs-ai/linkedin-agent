@@ -123,13 +123,32 @@ def claude_login_env(environ: Mapping[str, str], home: Path | None = None) -> di
     return {"CLAUDE_CONFIG_DIR": profile} if profile and Path(profile).is_dir() else {}
 
 
+# These would override the subscription login of the selected profile, or make the
+# CLI think it is nested inside another Claude session.
+_DROP_ENV = frozenset(
+    {
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_BASE_URL",
+        "ANTHROPIC_MODEL",
+        "CLAUDECODE",
+        "CLAUDE_CODE_ENTRYPOINT",
+    }
+)
+
+
+def agent_env(environ: Mapping[str, str]) -> dict[str, str]:
+    env = {k: v for k, v in environ.items() if k not in _DROP_ENV}
+    return {**env, **claude_login_env(environ), "PATH": with_extra_bin_dirs(environ.get("PATH", ""))}
+
+
 def run_agent(cmd: list[str], *, cwd: Path, stdout: IO[str], timeout: float, grace: float = 10.0) -> int:
     """Run the agent in its own process group and, whatever happens, kill the
     whole group before returning, so no browser or shell tool it spawned can
     keep acting after the session lock is released."""
     # The agent shells out to `ego-browser` and friends: give it the same
     # extended PATH that `bin/li doctor` checks against.
-    env = {**os.environ, **claude_login_env(os.environ), "PATH": with_extra_bin_dirs(os.environ.get("PATH", ""))}
+    env = agent_env(os.environ)
     proc = subprocess.Popen(cmd, cwd=cwd, stdout=stdout, stderr=subprocess.STDOUT, env=env, start_new_session=True)
     try:
         return proc.wait(timeout=timeout)
