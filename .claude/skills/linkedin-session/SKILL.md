@@ -52,8 +52,8 @@ typed into LinkedIn or logged:
    ```bash
    bin/li finalize --kind <post|comment|reply|first_comment|followup> --draft <draft-file>
    ```
-   This deterministically runs pre-lint -> `/usr/local/bin/humanizer --engine gemini`
-   (exclusively Gemini 4 Neon Medium, zero fallback) -> `strip-watermarks.py --in-place`
+   This deterministically runs pre-lint -> `/usr/local/bin/humanizer`
+   (Claude Opus 5.6 medium, zero fallback) -> `strip-watermarks.py --in-place`
    + `--check` -> post-lint and writes `<stem>.final.txt` + SHA-256 entry in `data/textgate.jsonl`.
 4. Handle gate exit codes strictly:
    - `exit 0`: publish the EXACT contents of `<stem>.final.txt` (never hand-paraphrase it!).
@@ -196,7 +196,7 @@ in live mode, then `bin/li log like --url <post-url> --author "<name>"` and paus
 
 ## 6. Owner's style rules (override anything else)
 
-- Global `copywriting/SKILL.md` + `bin/li finalize` (`humanizer --engine gemini` + `strip-watermarks.py --check`) is mandatory for every outbound text.
+- Global `copywriting/SKILL.md` + `bin/li finalize` (`humanizer` + `strip-watermarks.py --check`) is mandatory for every outbound text.
 - ZERO em-dashes (`—`), ZERO en-dashes (`–`), ZERO `" - "` between clauses.
 - Plain, concrete practitioner Polish (or English if replying to an EN post). Zero AI slop.
 - Never invent facts, numbers, clients, quotes, or outcomes. Cite numbers ONLY from `data/proof.json` (`public: true`).

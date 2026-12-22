@@ -1,4 +1,4 @@
-"""One scheduled session: guard rails around a headless Antigravity (`agy`) run.
+"""One scheduled session: guard rails around a headless Claude Code run.
 
 Order: STOP file -> weekend/random-skip check -> random jitter -> STOP again ->
 exclusive lock -> start the browser -> run the operator agent with a hard
@@ -16,7 +16,7 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -58,20 +58,6 @@ def build_prompt(slot: str, report_path: Path, paths: Paths) -> str:
 def claude_command(cfg: Config, prompt: str) -> list[str]:
     r = cfg.runner
     resolved = find_cli(r.claude_bin) or r.claude_bin
-    if os.path.basename(resolved) == "agy":
-        # Note: in `agy`, `--model` and `--effort` must precede `-p <prompt>`.
-        return [
-            resolved,
-            "--model",
-            r.model,
-            "--effort",
-            r.effort,
-            "--dangerously-skip-permissions",
-            "--output-format",
-            "text",
-            "-p",
-            prompt,
-        ]
     return [
         resolved,
         "-p",
@@ -124,13 +110,26 @@ def _kill_group(proc: subprocess.Popen, grace: float = 10.0) -> None:
     proc.wait()
 
 
+def claude_login_env(environ: Mapping[str, str], home: Path | None = None) -> dict[str, str]:
+    """On the Orca server the live Claude login is the selected Orca profile, not
+    ``~/.claude``. An explicit CLAUDE_CONFIG_DIR always wins."""
+    if environ.get("CLAUDE_CONFIG_DIR"):
+        return {}
+    pointer = (home or Path.home()) / ".config/orca/claude-profiles/selected-host"
+    try:
+        profile = pointer.read_text(encoding="utf-8").strip()
+    except OSError:
+        return {}
+    return {"CLAUDE_CONFIG_DIR": profile} if profile and Path(profile).is_dir() else {}
+
+
 def run_agent(cmd: list[str], *, cwd: Path, stdout: IO[str], timeout: float, grace: float = 10.0) -> int:
     """Run the agent in its own process group and, whatever happens, kill the
     whole group before returning, so no browser or shell tool it spawned can
     keep acting after the session lock is released."""
     # The agent shells out to `ego-browser` and friends: give it the same
     # extended PATH that `bin/li doctor` checks against.
-    env = {**os.environ, "PATH": with_extra_bin_dirs(os.environ.get("PATH", ""))}
+    env = {**os.environ, **claude_login_env(os.environ), "PATH": with_extra_bin_dirs(os.environ.get("PATH", ""))}
     proc = subprocess.Popen(cmd, cwd=cwd, stdout=stdout, stderr=subprocess.STDOUT, env=env, start_new_session=True)
     try:
         return proc.wait(timeout=timeout)

@@ -59,9 +59,9 @@ DEFAULTS: dict[str, Any] = {
     "min_post_reactions_to_comment": 10,
     "max_post_age_hours": 36,
     "runner": {
-        "claude_bin": "agy",
+        "claude_bin": "claude",
         "agent": "linkedin-operator",
-        "model": "gemini-4-neon-medium",
+        "model": "claude-opus-5-6",
         "effort": "medium",
         "timeout_minutes": 120,
         "jitter_minutes": 35,
@@ -77,7 +77,7 @@ DEFAULTS: dict[str, Any] = {
         "headless": True,
     },
     "writing": {
-        "engine": "gemini",
+        "engine": "opus",
         "humanizer_bin": "/usr/local/bin/humanizer",
         "humanizer_host": None,
         "strip_bin": "/home/ubuntu/orca/projects/BRAIN/claude/skills/copywriting/scripts/strip-watermarks.py",
@@ -384,10 +384,10 @@ def parse_config(data: dict[str, Any]) -> Config:
     )
     if runner.timeout_minutes <= 0 or runner.jitter_minutes < 0:
         raise ConfigError("runner: timeout_minutes must be > 0 and jitter_minutes >= 0")
-    if os.path.basename(runner.claude_bin) != "agy":
-        raise ConfigError(f"runner.claude_bin: must be 'agy' (Gemini 4 Neon Medium only), got {runner.claude_bin!r}")
-    if runner.model != "gemini-4-neon-medium":
-        raise ConfigError(f"runner.model: must be 'gemini-4-neon-medium', got {runner.model!r}")
+    if os.path.basename(runner.claude_bin) != "claude":
+        raise ConfigError(f"runner.claude_bin: must be 'claude' (Antigravity is banned), got {runner.claude_bin!r}")
+    if runner.model != "claude-opus-5-6":
+        raise ConfigError(f"runner.model: must be 'claude-opus-5-6', got {runner.model!r}")
 
     b = raw["browser"]
     backend = str(b.get("backend", "auto"))
@@ -410,8 +410,8 @@ def parse_config(data: dict[str, Any]) -> Config:
 
     w = raw["writing"]
     engine = str(w["engine"])
-    if engine != "gemini":
-        raise ConfigError(f"writing.engine: must be 'gemini' (agy / Gemini 4 Neon Medium only), got {engine!r}")
+    if engine != "opus":
+        raise ConfigError(f"writing.engine: must be 'opus' (Claude Opus 5.6 medium only), got {engine!r}")
     writing = Writing(
         engine=engine,
         humanizer_bin=str(w["humanizer_bin"]),

@@ -79,7 +79,7 @@ def run_checks(paths: Paths) -> list[Check]:
         cfg = None
         checks.append(Check("config", False, str(exc), "Run `bin/li init`, then the setup wizard."))
 
-    runner_bin_name = cfg.runner.claude_bin if cfg else "agy"
+    runner_bin_name = cfg.runner.claude_bin if cfg else "claude"
     runner_bin = find_cli(runner_bin_name)
     runner_detail = (
         f"{runner_bin_name}: {_version(runner_bin) or runner_bin}" if runner_bin else f"{runner_bin_name} not found"

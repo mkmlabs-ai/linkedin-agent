@@ -30,9 +30,9 @@ from linkedin_agent.textgate import (
 REAL_STRIP = Path("/home/ubuntu/orca/projects/BRAIN/claude/skills/copywriting/scripts/strip-watermarks.py")
 
 
-def test_writing_engine_rejects_non_gemini():
+def test_writing_engine_rejects_non_opus():
     with pytest.raises(ConfigError, match=r"writing\.engine"):
-        parse_config({"writing": {"engine": "opus"}})
+        parse_config({"writing": {"engine": "gemini"}})
 
 
 def test_strip_sources_drops_metadata():
@@ -45,7 +45,7 @@ def test_finalize_success_with_real_strip_watermarks(paths, write_config, tmp_pa
         pytest.skip("global strip-watermarks.py not present")
     write_config(
         mode="live",
-        writing={"engine": "gemini", "strip_bin": str(REAL_STRIP)},
+        writing={"engine": "opus", "strip_bin": str(REAL_STRIP)},
         notify={"telegram_on_error": False},
     )
     cfg = load_config(paths)
@@ -56,7 +56,7 @@ def test_finalize_success_with_real_strip_watermarks(paths, write_config, tmp_pa
 
     def fake_run(cmd, **kw):
         if "--engine" in cmd:
-            assert cmd[cmd.index("--engine") + 1] == "gemini"
+            assert cmd[cmd.index("--engine") + 1] == "opus"
             assert "---SOURCES---" not in kw["input"]
             # Simulate an invisible watermark that real strip-watermarks.py must clean
             return subprocess.CompletedProcess(cmd, 0, stdout=kw["input"] + "\u200b\n", stderr="")
@@ -119,7 +119,7 @@ def test_finalize_humanizer_exit3_hard_stops_and_alerts_telegram(paths, write_co
     )
 
     def fake_run(cmd, **kw):
-        return subprocess.CompletedProcess(cmd, 3, stdout="", stderr="agy quota error")
+        return subprocess.CompletedProcess(cmd, 3, stdout="", stderr="claude quota error")
 
     res = finalize_draft(paths, cfg, "comment", draft, run=fake_run)
     assert res.rc == EXIT_HUMANIZER_ERROR
@@ -131,7 +131,7 @@ def test_finalize_humanizer_exit3_hard_stops_and_alerts_telegram(paths, write_co
 def test_finalize_rejects_unverified_introduced_numbers_unless_in_proof(paths, write_config, tmp_path):
     if not REAL_STRIP.exists():
         pytest.skip("global strip-watermarks.py not present")
-    write_config(writing={"engine": "gemini", "strip_bin": str(REAL_STRIP)}, notify={"telegram_on_error": False})
+    write_config(writing={"engine": "opus", "strip_bin": str(REAL_STRIP)}, notify={"telegram_on_error": False})
     cfg = load_config(paths)
     draft = tmp_path / "num.md"
     draft.write_text("Na produkcji warto mierzyć koszt fallbacku modeli.\n")
@@ -438,9 +438,9 @@ def test_review_regressions_p1_and_p2(paths, write_config, tmp_path):
     """Regression suite for all P1/P2 findings from Codex review and GPT-6.3 Astra."""
     from linkedin_agent import doctor
 
-    # 1. runner.model must be gemini-4-neon-medium
+    # 1. runner.model must be claude-opus-5-6
     with pytest.raises(ConfigError, match=r"runner\.model"):
-        parse_config({"runner": {"claude_bin": "agy", "model": "opus"}})
+        parse_config({"runner": {"claude_bin": "claude", "model": "opus"}})
 
     # 2. proof.json string "false" must NEVER be coerced to public=True
     paths.proof.write_text(
@@ -571,7 +571,7 @@ def test_review_regressions_p1_and_p2(paths, write_config, tmp_path):
 
     # 9. ---SOURCES--- exception applies ONLY to post with >=2 independent HTTPS domains
     if REAL_STRIP.exists():
-        write_config(writing={"engine": "gemini", "strip_bin": str(REAL_STRIP)}, notify={"telegram_on_error": False})
+        write_config(writing={"engine": "opus", "strip_bin": str(REAL_STRIP)}, notify={"telegram_on_error": False})
         cfg_gate = load_config(paths)
         same_host_post = tmp_path / "same_host_post.md"
         same_host_post.write_text(

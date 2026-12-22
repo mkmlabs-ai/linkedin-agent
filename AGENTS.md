@@ -1,13 +1,13 @@
 # linkedin-agent
 
-Agent that runs the owner's LinkedIn account in Ego Lite via Antigravity (`agy --model gemini-4-neon-medium`). Primary market: Polish (`language: "pl"`). See README.md.
+Agent that runs the owner's LinkedIn account in Ego Lite via Claude Code (`claude --model claude-opus-5-6`). Primary market: Polish (`language: "pl"`). See README.md.
 
 ## Scheduled session rules (`linkedin-operator`)
 
 When invoked with `Run the linkedin-session skill for slot=<slot>...`:
 - You run exactly one session of the `linkedin-session` skill for the slot given in the prompt. Load that skill first (`.agents/skills/linkedin-session/SKILL.md`) and follow it step by step.
 - Fail fast at session start if `data/voice.md` or `data/topics.md` are still unfilled templates.
-- Every outbound text (post, comment, reply, first comment, or approval-only follow-up draft) MUST follow the global `copywriting` skill (`/home/ubuntu/orca/projects/BRAIN/claude/skills/copywriting/SKILL.md` or `writing.copywriting_skill` in config) and pass through `bin/li finalize --kind <kind> --draft <file>` (which runs `/usr/local/bin/humanizer --engine gemini` and `strip-watermarks.py --check`).
+- Every outbound text (post, comment, reply, first comment, or approval-only follow-up draft) MUST follow the global `copywriting` skill (`/home/ubuntu/orca/projects/BRAIN/claude/skills/copywriting/SKILL.md` or `writing.copywriting_skill` in config) and pass through `bin/li finalize --kind <kind> --draft <file>` (which runs `/usr/local/bin/humanizer` and `strip-watermarks.py --check`).
 - Hard stop on any humanizer error (`exit 3`): NEVER publish raw unhumanized text, never fall back to another engine, and let the runner/gate notify the owner on Telegram.
 - Before submitting any live action, record pre-publish intent (`bin/li intent`), publish the exact contents of `*.final.txt`, and log with `bin/li log ... --text-file <final>`. `bin/li log` rejects any ungated outbound text (`UNGATED`, exit 2).
 - Use the host-appropriate browser: `ego-browser` (Ego Lite) on macOS, or Camoufox (`~/.camoufox/linkedin` via `bin/li browser ...` and `garaz-socks` `socks5://127.0.0.1:1080`) on Linux (`dedi_mati_ovh`).
@@ -23,7 +23,7 @@ When invoked with `Run the linkedin-session skill for slot=<slot>...`:
 
 ## Project rules
 
-- Skills live in `.claude/skills/` (symlinked at `.agents/skills/` for Antigravity discovery): `linkedin-session` (operator playbook), `setup` (first-run wizard), `li-post`, `li-comment`, `li-reply`, `li-plan`, `li-human` (optional diagnostic metric only, never replaces `bin/li finalize`).
+- Skills live in `.claude/skills/` (symlinked at `.agents/skills/`): `linkedin-session` (operator playbook), `setup` (first-run wizard), `li-post`, `li-comment`, `li-reply`, `li-plan`, `li-human` (optional diagnostic metric only, never replaces `bin/li finalize`).
 - CLI: `bin/li` (state, limits, intent, finalize, log, relation, metrics, runner, schedule, doctor). Code in `src/linkedin_agent/`, tests in `tests/`.
 - Private state is `data/` (git-ignored): config, voice, topics, proof, targets, plan, log, intents, textgate, relationships, drafts, reports. Never commit anything from `data/` and never copy personal facts into tracked files.
 - Mode: `data/config.json` `mode` = `dry_run` or `live`. Emergency stop: `touch data/STOP`.

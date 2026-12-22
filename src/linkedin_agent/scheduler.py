@@ -47,7 +47,7 @@ def build_plist(paths: Paths, cfg: Config, slot: str, env_path: str) -> bytes:
             "ProgramArguments": [sys.executable, str(paths.root / "bin" / "li"), "run", slot],
             "WorkingDirectory": str(paths.root),
             # launchd starts jobs with a bare PATH; keep the installer's PATH so
-            # `agy`, the browser CLI and the notify command resolve.
+            # `claude`, the browser CLI and the notify command resolve.
             "EnvironmentVariables": {"PATH": with_extra_bin_dirs(env_path)},
             "StartCalendarInterval": {"Hour": hour, "Minute": minute},
             "StandardOutPath": str(paths.logs / f"launchd-{slot}.out"),

@@ -4,8 +4,8 @@ Every outbound text (post, comment, reply, first_comment, dm, connection_note,
 followup) must pass through:
 1. Metadata stripping (``---SOURCES---``) and pre-lint (no placeholders, length,
    hashtag and URL rules).
-2. Global humanizer ``/usr/local/bin/humanizer --engine gemini`` (exclusively
-   Gemini 4 Neon Medium via ``agy``; hard stop on exit 3 / timeout / SSH error
+2. Global humanizer ``/usr/local/bin/humanizer`` (exclusively
+   Claude Opus 5.6 medium; hard stop on exit 3 / timeout / SSH error
    with Telegram alert).
 3. Global ``strip-watermarks.py --in-place`` + ``--check`` (must exit 0) plus
    typographic check (zero em/en-dashes and zero ``" - "`` between clauses).
@@ -207,7 +207,7 @@ def finalize_draft(
     if pre_errors:
         return GateResult(EXIT_LINT, "LINT pre-check failed: " + "; ".join(pre_errors))
 
-    # 1. Humanizer (exclusively Gemini 4 Neon Medium via --engine gemini)
+    # 1. Humanizer (exclusively Claude Opus 5.6 medium)
     t0 = time.monotonic()
     cmd = _humanizer_cmd(cfg)
     try:

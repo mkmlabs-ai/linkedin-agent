@@ -42,7 +42,7 @@ installing anything:
 | Missing | What to do |
 | --- | --- |
 | `python` | macOS asks to install the Command Line Tools on first `python3` run: tell the user to click "Install" and wait. Or run `xcode-select --install`. |
-| `runner_cli` | Scheduled sessions require `agy` (`--model gemini-4-neon-medium`). Ensure Antigravity CLI (`agy`) is installed and `~/.local/bin` is on PATH. |
+| `runner_cli` | Scheduled sessions require `claude` (`--model claude-opus-5-6`). Ensure Claude Code (`claude`) is installed and `~/.local/bin` is on PATH. |
 | `ego_lite` / `camoufox` | On macOS: install Ego Lite from https://lite.ego.app/ and finish its onboarding (`ego-browser`). On Linux (`dedi_mati_ovh`): use Camoufox (`camoufox-python`) with persistent profile `~/.camoufox/linkedin` and `garaz-socks` (`socks5://127.0.0.1:1080`). |
 | `platform` false | Scheduling supports Linux (`systemd --user`) and macOS (`launchd`). Explain they can still run sessions by hand with `bin/li run morning --now`. |
 
@@ -155,7 +155,7 @@ Write, following the `li-post` and `li-comment` skills and `data/voice.md`:
 - one sample comment to a typical post in their niche.
 
 Save both samples in `data/drafts/` and run both through `bin/li finalize --kind post|comment --draft <file>`
-(which runs global `copywriting` + `/usr/local/bin/humanizer --engine gemini` + `strip-watermarks.py --check`).
+(which runs global `copywriting` + `/usr/local/bin/humanizer` + `strip-watermarks.py --check`).
 Show the resulting `*.final.txt` texts and ask: **Brzmi jak Ty?**
 - Tak, zostaw (polecane)
 - Bardziej na luzie

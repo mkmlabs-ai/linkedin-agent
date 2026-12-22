@@ -16,7 +16,7 @@ pause                             sleep a random human-like pause
 typing-delay                      print a random per-key delay in ms
 session-start SLOT / session-end  mark the session window
 run SLOT [--now]                  one scheduled session (used by launchd)
-doctor [--json]                   check Python, agy, humanizer, strip-watermarks, config, proof, targets
+doctor [--json]                   check Python, claude, humanizer, strip-watermarks, config, proof, targets
 stop [REASON] / resume            pause or resume all sessions
 schedule on|off|status            install or remove the launchd jobs
 """

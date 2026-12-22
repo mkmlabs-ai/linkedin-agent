@@ -36,7 +36,7 @@ class FakeRun:
         self.calls.append(cmd)
         if cmd[0] == "pgrep":
             return subprocess.CompletedProcess(cmd, 0)
-        if cmd[0] in ("agy", "claude") and self.claude:
+        if cmd[0] == "claude" and self.claude:
             return self.claude(cmd, **kw)
         return subprocess.CompletedProcess(cmd, 0)
 
@@ -143,24 +143,24 @@ def test_notify_command_gets_placeholders(paths, write_config):
 def test_no_notify_command_means_no_extra_process(paths):
     fake = FakeRun(paths)
     runner(paths, fake)("morning", now=True)
-    assert set(fake.names()) <= {"pgrep", "open", "agy"}
+    assert set(fake.names()) <= {"pgrep", "open", "claude"}
 
 
 def test_claude_command_shape(paths, monkeypatch):
     monkeypatch.setattr("linkedin_agent.runner.find_cli", lambda name: None)
     cmd = claude_command(load_config(paths), "do it")
-    assert cmd[0] == "agy"
-    assert cmd[cmd.index("--model") + 1] == "gemini-4-neon-medium"
+    assert cmd[0] == "claude"
+    assert cmd[cmd.index("--model") + 1] == "claude-opus-5-6"
     assert cmd[cmd.index("--effort") + 1] == "medium"
-    assert cmd.index("--model") < cmd.index("-p")
+    assert cmd[cmd.index("--agent") + 1] == "linkedin-operator"
     assert cmd[cmd.index("-p") + 1] == "do it"
 
 
-def test_non_agy_runner_is_rejected():
+def test_non_claude_runner_is_rejected():
     from linkedin_agent.settings import ConfigError, parse_config
 
     with pytest.raises(ConfigError, match=r"runner\.claude_bin"):
-        parse_config({"runner": {"claude_bin": "claude", "model": "claude-sonnet-5-5", "effort": "high"}})
+        parse_config({"runner": {"claude_bin": "agy", "model": "gemini-4-neon-medium"}})
 
 
 def test_notify_disabled(paths):
@@ -187,7 +187,7 @@ def test_browser_never_started_off_macos(paths, monkeypatch):
     monkeypatch.setattr("linkedin_agent.runner.sys.platform", "linux")
     fake = FakeRun(paths)
     runner(paths, fake)("morning", now=True)
-    assert fake.names() == ["agy"]
+    assert fake.names() == ["claude"]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
@@ -220,7 +220,20 @@ def test_grandchild_ignoring_sigterm_is_killed(tmp_path):
 
 def test_claude_resolved_to_absolute_path(paths, monkeypatch):  # overrides the autouse stub
     monkeypatch.setattr("linkedin_agent.runner.find_cli", lambda name: f"/home/u/.local/bin/{name}")
-    assert claude_command(load_config(paths), "x")[0] == "/home/u/.local/bin/agy"
+    assert claude_command(load_config(paths), "x")[0] == "/home/u/.local/bin/claude"
+
+
+def test_claude_login_env_uses_selected_orca_profile(tmp_path):
+    from linkedin_agent.runner import claude_login_env
+
+    assert claude_login_env({}, tmp_path) == {}
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    pointer = tmp_path / ".config/orca/claude-profiles/selected-host"
+    pointer.parent.mkdir(parents=True)
+    pointer.write_text(f"{profile}\n")
+    assert claude_login_env({}, tmp_path) == {"CLAUDE_CONFIG_DIR": str(profile)}
+    assert claude_login_env({"CLAUDE_CONFIG_DIR": "/x"}, tmp_path) == {}
 
 
 def test_agent_gets_extended_path(tmp_path, monkeypatch):
