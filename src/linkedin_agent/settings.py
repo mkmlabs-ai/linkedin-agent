@@ -149,6 +149,10 @@ class Paths:
         return self.data / "intents.jsonl"
 
     @property
+    def submits(self) -> Path:
+        return self.data / "submits.jsonl"
+
+    @property
     def textgate(self) -> Path:
         return self.data / "textgate.jsonl"
 

@@ -264,7 +264,7 @@ def cmd_schedule(paths: Paths, a: argparse.Namespace) -> int:
     return 0
 
 
-def _enforce_live_browser_guards(paths: Paths, cfg, action: str, url: str) -> None:
+def _enforce_live_browser_guards(paths: Paths, cfg, action: str, url: str, sha: str = "") -> None:
     """Enforce STOP file, limits, and pre-publish intent before any live browser submission."""
     if paths.stop.exists():
         raise RuntimeError("STOP file is present; refusing live browser action")
@@ -281,6 +281,8 @@ def _enforce_live_browser_guards(paths: Paths, cfg, action: str, url: str) -> No
     u = usage(cfg, store.entries(), store.session())
     if not u.allows(action):
         raise RuntimeError(f"Action limit reached for live {action}; refusing to publish")
+    if store.was_submitted(action, url, sha):
+        raise RuntimeError(f"Live {action} was already clicked once for this target; refusing to repeat it")
 
 
 def cmd_browser(paths: Paths, a: argparse.Namespace) -> int:
@@ -288,18 +290,23 @@ def cmd_browser(paths: Paths, a: argparse.Namespace) -> int:
     action = a.browser_cmd
     # Enforce safety gates BEFORE re-execing Camoufox so violations fail fast.
     verified_text: str | None = None
-    if action in ("react", "comment", "post"):
+    sha = ""
+    if action in ("react", "comment", "reply", "post"):
         dry = a.dry or not cfg.live
         state_action = "like" if action == "react" else action
-        if action in ("comment", "post"):
-            ok, _sha, reason = verify_gated_file(paths, a.text_file, expected_kind=action)
+        if action in ("comment", "reply", "post"):
+            ok, sha, reason = verify_gated_file(paths, a.text_file, expected_kind=action)
             if not ok:
                 print(f"error: {reason}", file=sys.stderr)
                 return 2
             verified_text = Path(a.text_file).read_text(encoding="utf-8").strip()
         if not dry:
             target_url = getattr(a, "url", "draft")
-            _enforce_live_browser_guards(paths, cfg, state_action, target_url)
+            _enforce_live_browser_guards(paths, cfg, state_action, target_url, sha)
+
+    def on_submit() -> None:
+        # Written right before the public click, so even a crash cannot lead to a second one.
+        Store(paths).record_submit("like" if action == "react" else action, getattr(a, "url", "draft"), sha)
 
     if not browser.camoufox_importable():
         return browser.reexec_under_camoufox(cfg, paths, a.browser_argv)
@@ -320,15 +327,21 @@ def cmd_browser(paths: Paths, a: argparse.Namespace) -> int:
         _print_json(browser.probe_composer(cfg, post_url=a.post_url))
     elif action == "react":
         dry = a.dry or not cfg.live
-        _print_json(browser.react_to_post(cfg, a.url, dry=dry))
+        _print_json(browser.react_to_post(cfg, a.url, dry=dry, on_submit=on_submit))
     elif action == "comment":
         dry = a.dry or not cfg.live
         assert verified_text is not None
-        _print_json(browser.comment_on_post(cfg, a.url, verified_text, dry=dry))
+        _print_json(browser.comment_on_post(cfg, a.url, verified_text, dry=dry, on_submit=on_submit))
+    elif action == "reply":
+        dry = a.dry or not cfg.live
+        assert verified_text is not None
+        _print_json(
+            browser.reply_to_comment(cfg, a.url, verified_text, anchor=a.anchor, dry=dry, on_submit=on_submit)
+        )
     elif action == "post":
         dry = a.dry or not cfg.live
         assert verified_text is not None
-        _print_json(browser.publish_post(cfg, verified_text, dry=dry))
+        _print_json(browser.publish_post(cfg, verified_text, dry=dry, on_submit=on_submit))
     return 0
 
 
@@ -431,6 +444,12 @@ def build_parser() -> argparse.ArgumentParser:
     bc.add_argument("--text-file", required=True)
     bc.add_argument("--dry", action="store_true")
     bc.set_defaults(f=cmd_browser)
+    brp = bsp.add_parser("reply", help="answer one comment using a finalized text file")
+    brp.add_argument("--url", required=True, help="comment permalink (commentUrn), or the post URL with --anchor")
+    brp.add_argument("--anchor", help="fragment of the comment to answer; must match exactly one comment")
+    brp.add_argument("--text-file", required=True)
+    brp.add_argument("--dry", action="store_true")
+    brp.set_defaults(f=cmd_browser)
     bpo = bsp.add_parser("post", help="publish a post using a finalized text file")
     bpo.add_argument("--text-file", required=True)
     bpo.add_argument("--dry", action="store_true")
@@ -448,6 +467,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     except browser.CheckpointDetected as exc:
         print(f"CHECKPOINT: {exc}", file=sys.stderr)
         return 3
+    except browser.UncertainResult as exc:
+        print(f"UNCERTAIN (do not retry, do not log as published): {exc}", file=sys.stderr)
+        return 5
     except (ConfigError, FileNotFoundError, RuntimeError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

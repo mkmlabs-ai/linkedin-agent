@@ -28,11 +28,11 @@ import socket
 import subprocess
 import sys
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 from .settings import Config, Paths, find_cli
 
@@ -86,6 +86,10 @@ class BrowserError(RuntimeError):
 
 class CheckpointDetected(BrowserError):
     """Raised when LinkedIn shows a login wall, CAPTCHA, checkpoint, or soft warning."""
+
+
+class UncertainResult(BrowserError):
+    """Raised after a public click whose effect was not confirmed. Never retry it automatically."""
 
 
 def select_all_shortcut(platform: str | None = None) -> str:
@@ -646,87 +650,280 @@ def probe_composer(cfg: Config, post_url: str | None = None) -> dict[str, Any]:
         }
 
 
-def react_to_post(cfg: Config, url: str, *, dry: bool = True) -> dict[str, Any]:
-    """React (Like) to a LinkedIn post if not already reacted."""
+# Current layout first ("React Like" / "Unreact Like" toggle), older labels as fallback.
+# Reaction buttons of individual comments sit inside comment articles and never count.
+_REACT_SELECTORS = (
+    'main button[aria-label="React Like"], main button[aria-label^="Unreact "]',
+    'main button[aria-label*="Reaction button state:"], main button[aria-label="Like"], '
+    'main button[aria-label="Poleć"]',
+)
+_NOT_IN_COMMENT = "xpath=self::*[not(ancestor::article[contains(@data-id, 'urn:li:comment')])]"
+_EDITOR = "div[role='textbox'][contenteditable='true']"
+_SUBMIT_CLASS = 'button[class*="comments-comment-box__submit"]'
+_SUBMIT_TEXT = (
+    "button:text-is('Comment'), button:text-is('Skomentuj'), button:text-is('Reply'), button:text-is('Odpowiedz')"
+)
+_REPLY_BUTTON = 'button[aria-label^="Reply to"], button[aria-label^="Odpowiedz"]'
+_EXPAND_COMMENTS = (
+    "See previous replies",
+    "Load more comments",
+    "Zobacz poprzednie odpowiedzi",
+    "Załaduj więcej komentarzy",
+)
+
+# Every article with its own text only: nested reply articles and open editors are cut out,
+# so a thread never "contains" a reply and a typed but unsent text never counts as published.
+_ARTICLES_JS = """() => Array.from(document.querySelectorAll('article')).map((el, index) => {
+    let text = el.innerText || '';
+    for (const inner of el.querySelectorAll('article, [contenteditable="true"]')) {
+        const t = inner.innerText || '';
+        if (t.trim()) text = text.replace(t, () => ' ');
+    }
+    text = text.replace(/\\s+/g, ' ').trim();
+    return {
+        index,
+        id: el.getAttribute('data-id') || el.getAttribute('data-urn') || null,
+        text,
+        own: /•\\s*(You|Ty|Ja)(\\s|$)/.test(text.slice(0, 200)),
+    };
+})"""
+
+
+def _squash(text: str) -> str:
+    """Drop all whitespace: the editor splits paragraphs differently than the draft file."""
+    return "".join(text.replace("\ufeff", "").replace("\u200b", "").split())
+
+
+def _open_post(page: Any, url: str) -> None:
+    _goto_with_retry(page, url, timeout=45000)
+    page.wait_for_timeout(random.randint(4500, 6500))
+    _ensure_no_checkpoint(page)
+
+
+def _expand_comments(page: Any) -> None:
+    """Open collapsed replies and further comments (best effort, read only)."""
+    for label in _EXPAND_COMMENTS:
+        for _ in range(3):
+            btn = page.get_by_text(label).first
+            try:
+                if not btn.count():
+                    break
+                btn.click(timeout=5000)
+            except Exception:
+                break
+            page.wait_for_timeout(1800)
+    _ensure_no_checkpoint(page)
+
+
+def _own_comments(page: Any, text: str | None = None) -> list[dict[str, Any]]:
+    """Return the owner's published comments, optionally only those starting with ``text``."""
+    snippet = _squash(text or "")[:60]
+    return [a for a in page.evaluate(_ARTICLES_JS) if a["own"] and snippet in _squash(a["text"])]
+
+
+@contextmanager
+def _after_click(what: str) -> Iterator[None]:
+    """After a public click every failure except a checkpoint means: outcome unknown."""
+    try:
+        yield
+    except (CheckpointDetected, UncertainResult):
+        raise
+    except Exception as exc:
+        raise UncertainResult(f"{what}: clicked, but the result could not be checked ({exc})") from exc
+
+
+def _find_react_button(page: Any) -> tuple[Any, str, bool]:
+    """Return the post's reaction button, its label and whether the owner already reacted."""
+    for selector in _REACT_SELECTORS:
+        btn = page.locator(selector).locator(_NOT_IN_COMMENT).first
+        with contextlib.suppress(Exception):
+            btn.wait_for(state="visible", timeout=8000)
+            aria = btn.get_attribute("aria-label") or ""
+            reacted = (
+                btn.get_attribute("aria-pressed") == "true"
+                or aria.startswith("Unreact ")
+                or ("Reaction button state:" in aria and "no reaction" not in aria)
+            )
+            return btn, aria, reacted
+    raise BrowserError("Reaction button of the post not found; nothing was clicked")
+
+
+def react_to_post(
+    cfg: Config, url: str, *, dry: bool = True, on_submit: Callable[[], None] | None = None
+) -> dict[str, Any]:
+    """Like a post once and confirm the reaction after a reload."""
     with camoufox_session(cfg) as (_, page):
-        _goto_with_retry(page, url, timeout=45000)
-        page.wait_for_timeout(3500)
+        _open_post(page, url)
+        btn, aria, reacted = _find_react_button(page)
+        if dry:
+            return {"url": page.url, "aria": aria, "already_reacted": reacted, "dry": True, "clicked": False}
+        if reacted:
+            raise BrowserError(f"Post already has the owner's reaction ({aria}); nothing was clicked")
+        btn.scroll_into_view_if_needed()
+        page.wait_for_timeout(random.randint(2500, 6000))
         _ensure_no_checkpoint(page)
-        btn = page.locator(
-            'button[aria-label*="Reaction button state: no reaction"], '
-            'button[aria-label*="Poleć"], button[aria-label="Like"]'
-        ).first
-        btn.wait_for(state="visible", timeout=10000)
-        aria = btn.get_attribute("aria-label") or ""
-        if not dry:
-            btn.scroll_into_view_if_needed()
-            _ensure_no_checkpoint(page)
+        if on_submit:
+            on_submit()
+        with _after_click("reaction"):
             btn.click()
-            page.wait_for_timeout(1200)
+            page.wait_for_timeout(2500)
             _ensure_no_checkpoint(page)
-        return {"url": page.url, "aria": aria, "dry": dry, "clicked": not dry}
+            _open_post(page, url)
+            _, after, confirmed = _find_react_button(page)
+            if not confirmed:
+                raise UncertainResult(f"reaction: not visible after reload (button: {after!r})")
+        return {"url": page.url, "aria": aria, "after": after, "dry": False, "clicked": True, "confirmed": True}
 
 
-def comment_on_post(cfg: Config, url: str, text: str, *, dry: bool = True) -> dict[str, Any]:
-    """Type verified ``text`` on ``url`` character-by-character; submit and verify when ``dry=False``."""
+def _post_editor(page: Any) -> Any:
+    """Return the post's own comment editor (never a reply editor inside a thread)."""
+    editor = page.locator(f"main form {_EDITOR}").locator(_NOT_IN_COMMENT).first
+    with contextlib.suppress(Exception):
+        editor.wait_for(state="visible", timeout=6000)
+        return editor
+    # Older layout: the editor appears only after the action-bar button is clicked.
+    page.locator('main button[aria-label="Comment"], main button[aria-label="Skomentuj"]').first.click(timeout=9000)
+    editor.wait_for(state="visible", timeout=10000)
+    return editor
+
+
+def _find_thread_article(page: Any, url: str, anchor: str | None) -> dict[str, Any]:
+    """Return the single comment to answer, by ``commentUrn``/``replyUrn`` in the URL or by its text."""
+    query = parse_qs(urlsplit(url).query)
+    urn = (query.get("replyUrn") or query.get("commentUrn") or [""])[0]
+    # The same post is addressed as activity, share or ugcPost: only the comment number is stable.
+    number = urn.rstrip(")").rpartition(",")[2]
+    articles = page.evaluate(_ARTICLES_JS)
+    by_urn = [a for a in articles if number and (a["id"] or "").endswith(f",{number})")]
+    if anchor:
+        found = [a for a in articles if _squash(anchor) in _squash(a["text"])]
+        if number:
+            found = [a for a in found if a in by_urn]
+    elif number:
+        found = by_urn
+    else:
+        raise BrowserError("Reply needs a comment permalink (commentUrn) or --anchor with the comment text")
+    if len(found) != 1:
+        raise BrowserError(f"Expected exactly one comment to answer, found {len(found)}; nothing was typed")
+    return found[0]
+
+
+def _reply_editor(page: Any, url: str, anchor: str | None) -> tuple[Any, str]:
+    """Open the reply editor of one comment; return it with its prefilled mention."""
+    target = _find_thread_article(page, url, anchor)
+    btn = page.locator("article").nth(target["index"]).locator(_REPLY_BUTTON).first
+    label = btn.get_attribute("aria-label", timeout=9000) or ""
+    btn.click(timeout=9000)
+    page.wait_for_timeout(2000)
+    editor = page.locator(f"form {_EDITOR}:focus").first
+    editor.wait_for(state="visible", timeout=10000)
+    prefill = editor.inner_text()
+    # The mention proves that this editor belongs to the chosen comment.
+    if not _squash(prefill) or _squash(prefill) not in _squash(label):
+        raise BrowserError(f"Reply editor does not mention the comment's author ({prefill!r} vs {label!r})")
+    return editor, prefill
+
+
+def _write_and_submit(
+    cfg: Config,
+    url: str,
+    text: str,
+    *,
+    kind: str,
+    dry: bool,
+    anchor: str | None,
+    on_submit: Callable[[], None] | None,
+) -> dict[str, Any]:
     cleaned = text.strip()
     if not cleaned:
-        raise BrowserError("Comment text is empty")
-    snippet = cleaned[:40]
+        raise BrowserError(f"{kind.capitalize()} text is empty")
     with camoufox_session(cfg) as (_, page):
-        _goto_with_retry(page, url, timeout=45000)
-        page.wait_for_timeout(3500)
-        _ensure_no_checkpoint(page)
-        btn = page.locator('button[aria-label="Comment"], button[aria-label="Skomentuj"]').first
-        btn.scroll_into_view_if_needed()
-        btn.click()
-        page.wait_for_timeout(1500)
-        editor = page.locator(
-            "div[role='textbox'][contenteditable='true'], div.ql-editor[contenteditable='true']"
-        ).first
-        editor.wait_for(state="visible", timeout=10000)
-        editor.click()
-        page.keyboard.type(cleaned, delay=_typing_delay(cfg))
+        _open_post(page, url)
+        _expand_comments(page)
+        before = _own_comments(page)
+        if _own_comments(page, cleaned):
+            raise BrowserError("This text is already published under the post; nothing was typed")
+        if kind == "comment" and before and not dry:
+            raise BrowserError("The owner already commented under this post; nothing was typed")
+        if kind == "reply":
+            editor, prefill = _reply_editor(page, url, anchor)
+        else:
+            editor, prefill = _post_editor(page), ""
+            editor.scroll_into_view_if_needed()
+            editor.click()
+            if _squash(editor.inner_text()):
+                raise BrowserError("The comment editor already holds a draft; nothing was typed")
+        try:
+            for char in cleaned:
+                page.keyboard.type(char)
+                page.wait_for_timeout(_typing_delay(cfg))
+            page.wait_for_timeout(1500)
+            typed = editor.inner_text()
+            if _squash(typed) != _squash(prefill) + _squash(cleaned):
+                raise BrowserError(f"Typed text does not match the approved text: {typed!r}")
+            form = editor.locator("xpath=ancestor::form[1]")
+            submit = form.locator(_SUBMIT_CLASS)
+            if not submit.count():
+                submit = form.locator(_SUBMIT_TEXT)
+            if submit.count() != 1 or not submit.is_enabled():
+                raise BrowserError(f"Expected one active submit button in the editor's form, found {submit.count()}")
+            _ensure_no_checkpoint(page)
+        except BaseException:
+            with contextlib.suppress(Exception):
+                editor.focus()
+                _clear_active_editor(page)
+            raise
+        result = {"url": page.url, "kind": kind, "chars": len(cleaned)}
         if dry:
+            editor.focus()
             _clear_active_editor(page)
-            return {"url": page.url, "dry": True, "submitted": False, "chars": len(cleaned)}
-        _ensure_no_checkpoint(page)
-        submit = page.locator(
-            "button.comments-comment-box__submit-button, "
-            "button:text-is('Comment'), button:text-is('Skomentuj')"
-        ).first
-        submit.wait_for(state="visible", timeout=10000)
-        submit.click()
-        page.wait_for_timeout(3000)
-        _ensure_no_checkpoint(page)
-        confirmation = page.evaluate(
-            """(snippet) => {
-            const items = Array.from(document.querySelectorAll(
-                'article[data-id*="comment"], div[data-id*="comment"], [data-urn*="comment"], article, div'
-            ));
-            for (const el of items) {
-                if (el.getAttribute('contenteditable') === 'true') continue;
-                const txt = (el.innerText || '').trim();
-                if (txt.includes(snippet) && txt.length < 2500) {
-                    const urn = el.getAttribute('data-id') || el.getAttribute('data-urn') || null;
-                    return { visible: true, comment_id: urn };
-                }
+            page.wait_for_timeout(500)
+            return {
+                **result,
+                "dry": True,
+                "submitted": False,
+                "submit_button": True,
+                "own_comments": len(before),
+                "editor_cleared": not _squash(editor.inner_text()),
             }
-            return { visible: false, comment_id: null };
-        }""",
-            snippet,
-        )
-        return {
-            "url": page.url,
-            "dry": False,
-            "submitted": bool(confirmation.get("visible")),
-            "uncertain": not bool(confirmation.get("visible")),
-            "comment_id": confirmation.get("comment_id"),
-            "chars": len(cleaned),
-        }
+        if on_submit:
+            on_submit()
+        with _after_click(kind):
+            submit.click(timeout=9000)
+            page.wait_for_timeout(5000)
+            _ensure_no_checkpoint(page)
+            _open_post(page, url)
+            _expand_comments(page)
+            known = {a["id"] or a["text"] for a in before}
+            new = [a for a in _own_comments(page, cleaned) if (a["id"] or a["text"]) not in known]
+            if not new:
+                raise UncertainResult(f"{kind}: not visible under the post after reload")
+        return {**result, "dry": False, "submitted": True, "comment_id": new[0]["id"]}
 
 
-def publish_post(cfg: Config, text: str, *, dry: bool = True) -> dict[str, Any]:
+def comment_on_post(
+    cfg: Config, url: str, text: str, *, dry: bool = True, on_submit: Callable[[], None] | None = None
+) -> dict[str, Any]:
+    """Type verified ``text`` in the post's comment form; submit once and confirm after a reload."""
+    return _write_and_submit(cfg, url, text, kind="comment", dry=dry, anchor=None, on_submit=on_submit)
+
+
+def reply_to_comment(
+    cfg: Config,
+    url: str,
+    text: str,
+    *,
+    anchor: str | None = None,
+    dry: bool = True,
+    on_submit: Callable[[], None] | None = None,
+) -> dict[str, Any]:
+    """Answer one comment (permalink or ``anchor`` text); submit once and confirm after a reload."""
+    return _write_and_submit(cfg, url, text, kind="reply", dry=dry, anchor=anchor, on_submit=on_submit)
+
+
+def publish_post(
+    cfg: Config, text: str, *, dry: bool = True, on_submit: Callable[[], None] | None = None
+) -> dict[str, Any]:
     """Open 'Start a post', type verified ``text`` char-by-char; submit inside dialog and verify."""
     cleaned = text.strip()
     if not cleaned:
@@ -758,27 +955,25 @@ def publish_post(cfg: Config, text: str, *, dry: bool = True) -> dict[str, Any]:
             "button.share-actions__primary-action, button:text-is('Post'), button:text-is('Opublikuj')"
         ).first
         submit.wait_for(state="visible", timeout=10000)
-        submit.click()
-        dialog_closed = False
-        with contextlib.suppress(Exception):
-            dialog.wait_for(state="hidden", timeout=15000)
-            dialog_closed = True
-        page.wait_for_timeout(2000)
-        _ensure_no_checkpoint(page)
-        post_url = page.evaluate(
-            """() => {
-            const toastLink = document.querySelector(
-                '.artdeco-toast-item a[href*="/feed/update/"], a[href*="/posts/"], a:has-text("View post")'
-            );
-            return toastLink ? toastLink.getAttribute('href') : null;
-        }"""
-        )
-        confirmed = dialog_closed or bool(post_url)
-        return {
-            "url": post_url or page.url,
-            "post_url": post_url,
-            "dry": False,
-            "submitted": confirmed,
-            "uncertain": not confirmed,
-            "chars": len(cleaned),
-        }
+        if on_submit:
+            on_submit()
+        with _after_click("post"):
+            submit.click()
+            dialog_closed = False
+            with contextlib.suppress(Exception):
+                dialog.wait_for(state="hidden", timeout=15000)
+                dialog_closed = True
+            page.wait_for_timeout(2000)
+            _ensure_no_checkpoint(page)
+            post_url = page.evaluate(
+                """() => {
+                const link = document.querySelector(
+                    '.artdeco-toast-item a[href*="/feed/update/"], .artdeco-toast-item a[href*="/posts/"], ' +
+                    '[role="alert"] a[href*="/feed/update/"], [role="alert"] a[href*="/posts/"]'
+                );
+                return link ? link.getAttribute('href') : null;
+            }"""
+            )
+            if not (dialog_closed and post_url):
+                raise UncertainResult("post: no link to the published post appeared")
+        return {"url": post_url, "post_url": post_url, "dry": False, "submitted": True, "chars": len(cleaned)}

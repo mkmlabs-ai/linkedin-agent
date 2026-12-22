@@ -83,8 +83,15 @@ typed into LinkedIn or logged:
   - Before acting, `snapshot()` and pick targets by role/text (Polish or English UI).
   - At the end: `await task.finish({ keep: [] })`, exactly once.
 - **On Linux (`dedi_mati_ovh`, Camoufox):**
-  - Prefer `bin/li browser <check-ip|check-session|feed|notifications|activity|search|probe-composer|react|comment|post>` (automatically runs under `camoufox-python`, acquires `flock` on `~/.camoufox/.linkedin.lock`, enforces `socks5://127.0.0.1:1080`, sets `network.dns.disableIPv6=True` + `network.proxy.socks_remote_dns=False` + `network.http.http3.enabled=False`, uses Linux `Control+a` shortcuts, and closes Firefox cleanly).
-  - If writing a custom `camoufox-python` script, ALWAYS use persistent profile `~/.camoufox/linkedin`, acquire `flock` on `~/.camoufox/.linkedin.lock`, set `proxy={"server": "socks5://127.0.0.1:1080"}` and `firefox_user_prefs={"network.dns.disableIPv6": True, "network.proxy.socks_remote_dns": False, "network.http.http3.enabled": False}`, and close the context cleanly.
+  - Prefer `bin/li browser <check-ip|check-session|feed|notifications|activity|search|probe-composer|react|comment|reply|post>` (automatically runs under `camoufox-python`, acquires `flock` on `~/.camoufox/.linkedin.lock`, enforces `socks5://127.0.0.1:1080`, sets `network.dns.disableIPv6=True` + `network.proxy.socks_remote_dns=False` + `network.http.http3.enabled=False`, uses Linux `Control+a` shortcuts, and closes Firefox cleanly).
+  - Public actions (reaction, comment, reply, post) go ONLY through these commands. Never publish with an own script and never use `data/tmp/act.py` or its wrappers:
+    - `bin/li browser react --url <post-url>`
+    - `bin/li browser comment --url <post-url> --text-file <final-file>`
+    - `bin/li browser reply --url <comment-permalink> --text-file <final-file>` (post URL without `commentUrn`: add `--anchor "<unique fragment of the comment you answer>"`)
+    - `bin/li browser post --text-file <final-file>`
+    Use the same `--url` as in `bin/li intent`. They click once, reload the page and confirm the result themselves; `--dry` checks everything without the click.
+  - Exit codes: `0` = confirmed (`comment_id` in the JSON), now run `bin/li log`. `2` = refused or failed before the click, nothing was published: skip the target and note the error. `3` = checkpoint, see below. `5` = `UNCERTAIN`, the click happened but was not confirmed: NEVER retry, never log it as published, write the URL under `Problemy:` and go on to the next target. Any other code or a killed command: treat like `5`.
+  - If writing a custom `camoufox-python` script (reading only), ALWAYS use persistent profile `~/.camoufox/linkedin`, acquire `flock` on `~/.camoufox/.linkedin.lock`, set `proxy={"server": "socks5://127.0.0.1:1080"}` and `firefox_user_prefs={"network.dns.disableIPv6": True, "network.proxy.socks_remote_dns": False, "network.http.http3.enabled": False}`, and close the context cleanly.
   - Never call `ego-browser` or `open -g -j -a` on Linux.
 - **Common rules (both hosts):**
   - Type text character by character with per-key delay from `bin/li typing-delay`.
@@ -120,7 +127,7 @@ for the owner.
 4. Save to `data/drafts/<YYYY-MM-DD>-post.md` and run `bin/li finalize --kind post --draft <file>`.
 5. Record pre-publish intent: `bin/li intent post --url draft`.
 6. If today's plan entry has `video:` or `image:`, attach that file in the composer.
-   - live: Start a post -> type exact `*.final.txt` -> Publish -> wait until visible -> capture real URL.
+   - live: Linux `bin/li browser post --text-file <final-file>`; macOS: Start a post -> type exact `*.final.txt` -> Publish -> wait until visible -> capture real URL.
    - dry_run: stop before Publish, close and discard.
 7. `bin/li log post --url <url-or-"draft"> --text-file <final-file> [--proof-id <id>]`.
 
@@ -150,7 +157,7 @@ for the owner.
 6. React to the post before commenting (section 4a), pause, then:
    - Record pre-publish intent BEFORE clicking Submit:
      `bin/li intent comment --url <post-url> --author "<name>"`.
-   - live: open comment box, type exact `*.final.txt`, submit, verify visible and capture comment ID.
+   - live: Linux `bin/li browser comment --url <post-url> --text-file <final-file>`; macOS: open comment box, type exact `*.final.txt`, submit, verify visible and capture comment ID.
    - dry_run: type nothing, keep finalized file.
 7. Log both action and relationship:
    - `bin/li log comment --url <post-url> --author "<name>" --text-file <final-file> --archetype <archetype> [--tier <A|B|C|D>] [--proof-id <id>]`
@@ -163,8 +170,8 @@ for the owner.
 
 React to posts you comment on plus up to 5 additional relevant posts per session
 while `bin/li can like` prints OK. Read the post first, check `bin/li target ... --action like`,
-record `bin/li intent like --url <post-url> --author "<name>"`, click Like or Insightful/Wnikliwe
-in live mode, then `bin/li log like --url <post-url> --author "<name>"` and pause.
+record `bin/li intent like --url <post-url> --author "<name>"`, in live mode run
+`bin/li browser react --url <post-url>` (macOS: click Like or Insightful/Wnikliwe), then `bin/li log like --url <post-url> --author "<name>"` and pause.
 
 ## 5. Task: replies under the owner's posts and comments
 
@@ -182,7 +189,7 @@ in live mode, then `bin/li log like --url <post-url> --author "<name>"` and paus
    - Run `bin/li finalize --kind reply --draft <draft>`.
    - Check `bin/li target <comment-permalink-or-post-url#commenter> --author "<name>" --action reply` and `bin/li can reply`.
    - Record `bin/li intent reply --url <url> --author "<name>"`.
-   - live: reply with exact `*.final.txt`, submit, verify.
+   - live: Linux `bin/li browser reply --url <comment-permalink> --text-file <final-file>`; macOS: reply with exact `*.final.txt`, submit, verify.
    - `bin/li log reply --url <url> --author "<name>" --text-file <final-file>`.
    - Pause.
 6. **Approval-only warm follow-up drafts (NEVER auto-send DM):**
