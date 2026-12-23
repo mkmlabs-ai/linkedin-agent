@@ -28,6 +28,7 @@ from .settings import Config, Paths, find_cli, with_extra_bin_dirs
 from .state import Store, now_iso
 
 TIMEOUT_RC = 124
+CHECKPOINT_RC = 3  # same code as `bin/li browser` on a checkpoint
 _ALERT_PREFIXES = ("checkpoint", "problemy:", "problems:", "humanizer_error")
 
 
@@ -238,6 +239,15 @@ class SessionRunner:
         self._run(["open", "-g", "-j", "-a", r.browser_app], check=False)
         self._log(log, f"started {r.browser_app}")
 
+    def _stopped_at_checkpoint(self, report_text: str) -> bool:
+        if any(ln.strip().lower().startswith("checkpoint") for ln in report_text.splitlines()):
+            return True
+        # STOP did not exist when the session started, so this one was written during it.
+        try:
+            return "checkpoint" in self.paths.stop.read_text(encoding="utf-8").lower()
+        except OSError:
+            return False
+
     def _session(self, slot: str, day: str, log: IO[str], logfile: Path) -> int:
         self.paths.reports.mkdir(parents=True, exist_ok=True)
         report = self.paths.reports / f"{day}-{slot}.txt"
@@ -262,8 +272,6 @@ class SessionRunner:
         except FileNotFoundError:
             rc = 127
             self._log(log, f"{self.cfg.runner.claude_bin!r} not found on PATH")
-        self._log(log, f"=== end exit={rc}")
-
         # A report from an earlier run of the same slot does not count.
         # Allow 2s tolerance for filesystem timestamp resolution
         stale_or_empty = (
@@ -276,6 +284,12 @@ class SessionRunner:
             report.write_text(fallback_text(slot, rc, tail, self.cfg.language), encoding="utf-8")
 
         report_text = report.read_text(encoding="utf-8")
+        # The agent itself ends cleanly after a checkpoint; the session still failed.
+        if rc == 0 and self._stopped_at_checkpoint(report_text):
+            rc = CHECKPOINT_RC
+            self._log(log, "session stopped at a LinkedIn checkpoint")
+        self._log(log, f"=== end exit={rc}")
+
         rows = [r for r in Store(self.paths).entries() if str(r["ts"]) >= since]
         notes = parse_notes(report_text, self.cfg.language)
         html.write_text(render_html(slot, self.cfg.mode, since, rows, notes, self.cfg.language), encoding="utf-8")

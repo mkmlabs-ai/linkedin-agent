@@ -101,6 +101,9 @@ typed into LinkedIn or logged:
   - **Checkpoints & soft warnings:** if LinkedIn shows a login page, captcha,
     "verify it's you" checkpoint, OR a soft-warning toast ("you're commenting too fast",
     "This action is restricted", rejected comment):
+    - Linux: `bin/li browser` waits up to 25 s on a login page, because LinkedIn often signs the
+      profile back in by itself. A `NOTE:` about it is not a checkpoint, go on. Only exit code `3` is.
+      Never type into or click on a login page.
     - On macOS call `task.handOff()`; on Linux close the browser without solving it.
     - Run `bin/li stop "checkpoint/soft-warning: <what you saw>"` (48h cooldown).
     - Write `CHECKPOINT: <what you saw>` to the report and end the session immediately.

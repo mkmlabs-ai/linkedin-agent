@@ -50,6 +50,11 @@ CHECKPOINT_URL_MARKERS = (
     "/challenge/",
 )
 
+# LinkedIn ends a session now and then. With its own "remember me" cookie (li_rm) the login page
+# then signs the profile back in by itself after about 4-6 s, without any input (11 of 11 times on 2026-12-19).
+LOGIN_PAGE_PATHS = ("/login", "/uas/login")
+AUTO_SIGN_IN_WAIT_MS = 25000
+
 CHECKPOINT_TEXT_MARKERS = (
     "verify it's you",
     "security verification",
@@ -429,7 +434,39 @@ def _clear_active_editor(page: Any) -> None:
     page.keyboard.press("Backspace")
 
 
+def is_login_page(url: str) -> bool:
+    """True for LinkedIn's plain login page, never for a checkpoint, challenge or authwall."""
+    parts = urlsplit(url or "")
+    host = (parts.hostname or "").lower()
+    return (host == "linkedin.com" or host.endswith(".linkedin.com")) and parts.path.rstrip("/") in LOGIN_PAGE_PATHS
+
+
+def _wait_for_auto_sign_in(page: Any) -> bool:
+    """On the login page, only wait for LinkedIn's own "remember me" sign-in; never type or click.
+
+    Closing the browser earlier interrupts that sign-in and leaves the profile logged out.
+    Returns True when LinkedIn left the login page (possibly for a checkpoint).
+    """
+    for _ in range(AUTO_SIGN_IN_WAIT_MS // 500):
+        page.wait_for_timeout(500)
+        if not is_login_page(page.url):
+            page.wait_for_load_state("domcontentloaded", timeout=30000)
+            return True
+    return False
+
+
 def _goto_with_retry(page: Any, url: str, *, timeout: int = 45000, attempts: int = 2) -> None:
+    _goto(page, url, timeout=timeout, attempts=attempts)
+    if not is_login_page(page.url) or not _wait_for_auto_sign_in(page):
+        return
+    if any(marker in page.url.lower() for marker in CHECKPOINT_URL_MARKERS):
+        return
+    print("NOTE: LinkedIn ended the session and signed the profile back in by itself", file=sys.stderr)
+    if urlsplit(page.url).path.rstrip("/") != urlsplit(url).path.rstrip("/"):
+        _goto(page, url, timeout=timeout, attempts=attempts)
+
+
+def _goto(page: Any, url: str, *, timeout: int, attempts: int) -> None:
     last_exc: Exception | None = None
     for attempt in range(attempts):
         try:
