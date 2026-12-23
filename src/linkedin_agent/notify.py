@@ -40,8 +40,8 @@ def report_problem(cfg: Config, key: str, title: str, details: str, *, needs_own
     if needs_owner:
         cmd += ["--needs-owner", "access", "--question", OWNER_QUESTION]
     try:
-        res = _run(cmd, input=details[:3900], capture_output=True, text=True, timeout=120, check=False)
-    except (OSError, subprocess.SubprocessError) as exc:
+        res = _run(cmd, input=details[:3900], capture_output=True, encoding="utf-8", errors="replace", timeout=120)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
         print(f"alert-to-worker failed: {exc!r}", file=sys.stderr)
         return False
     if res.returncode != 0:

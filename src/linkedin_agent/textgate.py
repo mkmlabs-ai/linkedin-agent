@@ -201,7 +201,7 @@ def finalize_draft(
     if not copywriting_path.exists():
         msg = f"copywriting skill not found at {copywriting_path}"
         report_problem(cfg, "copywriting-skill", "Brak skilla copywriting (twardy STOP)", msg)
-        return GateResult(EXIT_HUMANIZER_ERROR, f"HUMANIZER_ERROR {msg}")
+        return GateResult(EXIT_HUMANIZER_ERROR, f"HUMANIZER_ERROR [copywriting-skill] {msg}")
 
     pre_errors = lint_text(body, kind, check_dashes=False)
     if pre_errors:
@@ -232,7 +232,7 @@ def finalize_draft(
                 "engine": cfg.writing.engine,
             },
         )
-        return GateResult(EXIT_HUMANIZER_ERROR, f"HUMANIZER_ERROR {msg}")
+        return GateResult(EXIT_HUMANIZER_ERROR, f"HUMANIZER_ERROR [humanizer] {msg}")
     except OSError as exc:
         msg = f"humanizer exec failed: {exc}"
         report_problem(cfg, "humanizer", "Humanizer niedostępny (twardy STOP)", msg)
@@ -240,7 +240,7 @@ def finalize_draft(
             paths,
             {"ts": now_iso(), "kind": kind, "draft": str(draft_path), "status": "os_error", "error": str(exc)},
         )
-        return GateResult(EXIT_HUMANIZER_ERROR, f"HUMANIZER_ERROR {msg}")
+        return GateResult(EXIT_HUMANIZER_ERROR, f"HUMANIZER_ERROR [humanizer] {msg}")
 
     humanizer_ms = int((time.monotonic() - t0) * 1000)
 
@@ -278,7 +278,7 @@ def finalize_draft(
                 "error": err_detail[:400],
             },
         )
-        return GateResult(EXIT_HUMANIZER_ERROR, f"HUMANIZER_ERROR {msg}")
+        return GateResult(EXIT_HUMANIZER_ERROR, f"HUMANIZER_ERROR [humanizer] {msg}")
 
     human_path = draft_path.with_suffix(".human.txt")
     human_path.write_text(res.stdout.strip() + "\n", encoding="utf-8")
@@ -289,7 +289,7 @@ def finalize_draft(
     if not strip_bin.exists():
         msg = f"strip-watermarks.py not found at {strip_bin}"
         report_problem(cfg, "strip-watermarks", "Brak strip-watermarks.py (twardy STOP)", msg)
-        return GateResult(EXIT_HUMANIZER_ERROR, f"HUMANIZER_ERROR {msg}")
+        return GateResult(EXIT_HUMANIZER_ERROR, f"HUMANIZER_ERROR [strip-watermarks] {msg}")
 
     try:
         strip_res = run(
@@ -302,11 +302,11 @@ def finalize_draft(
     except (subprocess.TimeoutExpired, OSError) as exc:
         msg = f"strip-watermarks exec failed: {exc}"
         report_problem(cfg, "strip-watermarks", "Błąd strip-watermarks.py (twardy STOP)", msg)
-        return GateResult(EXIT_HUMANIZER_ERROR, f"HUMANIZER_ERROR {msg}")
+        return GateResult(EXIT_HUMANIZER_ERROR, f"HUMANIZER_ERROR [strip-watermarks] {msg}")
     if strip_res.returncode != 0:
         msg = f"strip-watermarks failed rc={strip_res.returncode}: {(strip_res.stderr or strip_res.stdout).strip()}"
         report_problem(cfg, "strip-watermarks", "Błąd strip-watermarks.py (twardy STOP)", msg)
-        return GateResult(EXIT_HUMANIZER_ERROR, f"HUMANIZER_ERROR {msg}")
+        return GateResult(EXIT_HUMANIZER_ERROR, f"HUMANIZER_ERROR [strip-watermarks] {msg}")
     try:
         strip_counts = json.loads(strip_res.stdout) if strip_res.stdout.strip() else {}
     except json.JSONDecodeError:
@@ -323,7 +323,11 @@ def finalize_draft(
     except (subprocess.TimeoutExpired, OSError) as exc:
         msg = f"strip-watermarks --check exec failed: {exc}"
         report_problem(cfg, "strip-watermarks", "Błąd strip-watermarks.py (twardy STOP)", msg)
-        return GateResult(EXIT_HUMANIZER_ERROR, f"HUMANIZER_ERROR {msg}")
+        return GateResult(EXIT_HUMANIZER_ERROR, f"HUMANIZER_ERROR [strip-watermarks] {msg}")
+    if check_res.returncode not in (0, 1):  # 1 = artifacts found, anything else = the tool itself failed
+        msg = f"strip-watermarks --check rc={check_res.returncode}: {(check_res.stderr or check_res.stdout).strip()}"
+        report_problem(cfg, "strip-watermarks", "Błąd strip-watermarks.py (twardy STOP)", msg)
+        return GateResult(EXIT_HUMANIZER_ERROR, f"HUMANIZER_ERROR [strip-watermarks] {msg}")
     if check_res.returncode != 0:
         msg = f"strip-watermarks --check failed: {(check_res.stderr or check_res.stdout).strip()}"
         return GateResult(EXIT_LINT, f"LINT {msg}")

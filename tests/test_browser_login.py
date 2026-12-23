@@ -138,6 +138,7 @@ def test_only_the_plain_login_page_is_waited_on(url):
         (CHALLENGE, "Check your LinkedIn app\nWe sent a notification", True),
         (CHALLENGE, "Prześlij dokument tożsamości", True),
         (CHALLENGE, "Enter the code we sent to your email", False),
+        (CHALLENGE, "We can send a code to your phone or to your email", False),
         (CHALLENGE, "", False),
         (LOGIN, "Check your LinkedIn app", False),
         ("https://www.linkedin.com/feed/update/1/?x=/checkpoint/", "government ID", False),

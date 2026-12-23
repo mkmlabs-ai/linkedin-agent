@@ -286,6 +286,29 @@ def test_default_notifier_cannot_alert_from_tests(paths, monkeypatch):
         r("morning", now=True)
 
 
+def test_gate_failure_and_another_problem_are_two_alerts(paths):
+    def claude(cmd, **kw):
+        (paths.reports / "2026-10-30-evening.txt").write_text(
+            "Problemy: HUMANIZER_ERROR [strip-watermarks] rc=2\nProblemy: pusty profil celu\n"
+        )
+        return subprocess.CompletedProcess(cmd, 0)
+
+    alerts = {}
+    r = runner(paths, FakeRun(paths, claude), notify_error=lambda *a, **kw: alerts.update({a[1]: a[3]}) or True)
+    assert r("evening", now=True) == 0
+    assert set(alerts) == {"strip-watermarks", "session-problems"}
+    assert "pusty profil" not in alerts["strip-watermarks"] and "pusty profil" in alerts["session-problems"]
+
+
+def test_owner_only_mark_counts_even_when_the_report_is_silent(paths):
+    def claude(cmd, **kw):
+        (paths.reports / "2026-10-30-evening.txt").write_text("Slot evening\n")
+        paths.owner_verification.write_text("app\n")
+        return subprocess.CompletedProcess(cmd, 0)
+
+    assert runner(paths, FakeRun(paths, claude))("evening", now=True) == CHECKPOINT_RC
+
+
 @pytest.mark.parametrize("fresh", [True, False])
 def test_owner_is_asked_only_for_this_sessions_owner_only_verification(paths, fresh):
     paths.owner_verification.write_text("left by an earlier session\n")
@@ -310,6 +333,7 @@ def test_owner_is_asked_only_for_this_sessions_owner_only_verification(paths, fr
         (1, "Slot", "session-failed"),
         (0, None, "session-no-report"),
         (0, "HUMANIZER_ERROR x", "humanizer"),
+        (0, "Problemy: HUMANIZER_ERROR [copywriting-skill] x", "copywriting-skill"),
         (0, "Problemy: x", "session-problems"),
     ],
 )

@@ -84,6 +84,8 @@ OWNER_ONLY_TEXT_MARKERS = (
     "sent to your phone",
     "wiadomość sms",
 )
+# The page also offers a way that does not need the owner.
+OTHER_WAY_TEXT_MARKERS = ("email", "e-mail", "captcha", "puzzle", "nie jesteś robotem", "not a robot")
 
 CHALLENGE_IFRAME_SRC_MARKERS = (
     "captcha",
@@ -275,7 +277,11 @@ def needs_the_owner(url: str, body_text: str) -> bool:
     """True when a LinkedIn checkpoint page asks for the owner's ID document, app or phone."""
     path = urlsplit(url or "").path.lower()
     text = " ".join((body_text or "").lower().split())
-    return ("/checkpoint/" in path or "/challenge/" in path) and any(m in text for m in OWNER_ONLY_TEXT_MARKERS)
+    return (
+        ("/checkpoint/" in path or "/challenge/" in path)
+        and any(m in text for m in OWNER_ONLY_TEXT_MARKERS)
+        and not any(m in text for m in OTHER_WAY_TEXT_MARKERS)
+    )
 
 
 def fingerprint_path_for(profile_dir: Path) -> Path:

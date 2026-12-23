@@ -128,6 +128,26 @@ def test_finalize_humanizer_exit3_hard_stops_and_alerts(paths, write_config, tmp
     assert alerts[0][0] == "humanizer"
 
 
+@pytest.mark.parametrize(
+    ("check_rc", "rc", "keys"), [(1, EXIT_LINT, []), (2, EXIT_HUMANIZER_ERROR, ["strip-watermarks"])]
+)
+def test_broken_strip_check_is_a_gate_failure_not_lint(paths, write_config, tmp_path, monkeypatch, check_rc, rc, keys):
+    strip = tmp_path / "strip.py"
+    strip.touch()
+    write_config(writing={"engine": "opus", "strip_bin": str(strip), "copywriting_skill": str(strip)})
+    draft = tmp_path / "d.md"
+    draft.write_text("Konkretny komentarz ekspercki o kosztach ewaluacji modeli.\n")
+    seen = []
+    monkeypatch.setattr("linkedin_agent.textgate.report_problem", lambda c, key, t, d: seen.append(key) or True)
+
+    def run(cmd, **kw):
+        out = "" if str(strip) in cmd else draft.read_text()
+        return subprocess.CompletedProcess(cmd, check_rc if "--check" in cmd else 0, stdout=out, stderr="x")
+
+    res = finalize_draft(paths, load_config(paths), "comment", draft, run=run)
+    assert (res.rc, seen) == (rc, keys)
+
+
 def test_finalize_rejects_unverified_introduced_numbers_unless_in_proof(paths, write_config, tmp_path):
     if not REAL_STRIP.exists():
         pytest.skip("global strip-watermarks.py not present")

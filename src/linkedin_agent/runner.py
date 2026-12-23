@@ -12,6 +12,7 @@ import contextlib
 import fcntl
 import os
 import random
+import re
 import signal
 import subprocess
 import sys
@@ -173,6 +174,9 @@ def _report_error_lines(report_text: str) -> list[str]:
     return [ln.strip() for ln in report_text.splitlines() if ln.strip().lower().startswith(_ALERT_PREFIXES)]
 
 
+_GATE_ERROR = re.compile(r"HUMANIZER_ERROR(?:\s*\[(humanizer|copywriting-skill|strip-watermarks)\])?", re.IGNORECASE)
+
+
 def _problem(rc: int, no_report: bool, error_lines: list[str], owner_only: bool) -> tuple[str, str]:
     """Stable alert key and title for the kind of problem; the run's details go to the evidence."""
     if owner_only:
@@ -185,8 +189,10 @@ def _problem(rc: int, no_report: bool, error_lines: list[str], owner_only: bool)
         return "session-no-cli", "LinkedIn: brak programu claude, sesja nie ruszyła"
     if rc != 0:
         return "session-failed", "LinkedIn: sesja zakończyła się błędem"
-    if any(ln.lower().startswith("humanizer_error") for ln in error_lines):
-        return "humanizer", "LinkedIn: błąd bramki tekstu (humanizer)"
+    gate = next((m for m in map(_GATE_ERROR.search, error_lines) if m), None)
+    if gate:
+        # Same key as the text gate's own alert, so one failure is one repair task.
+        return (gate.group(1) or "humanizer").lower(), "LinkedIn: błąd bramki tekstu"
     if no_report:
         return "session-no-report", "LinkedIn: sesja nie zapisała raportu"
     return "session-problems", "LinkedIn: sesja zgłosiła problemy"
@@ -261,6 +267,8 @@ class SessionRunner:
         self._log(log, f"started {r.browser_app}")
 
     def _stopped_at_checkpoint(self, report_text: str) -> bool:
+        if self.paths.owner_verification.exists():
+            return True
         if any(ln.strip().lower().startswith("checkpoint") for ln in report_text.splitlines()):
             return True
         # STOP did not exist when the session started, so this one was written during it.
@@ -335,8 +343,15 @@ class SessionRunner:
             else:
                 details = "\n".join(error_lines) if error_lines else log_tail
             owner_only = self.paths.owner_verification.exists()
-            key, title = _problem(rc, stale_or_empty, error_lines, owner_only)
-            evidence = f"slot={slot}, exit={rc}\nlog: {logfile}\nreport: {report}\n\n{details or report_text[:800]}"
-            self._notify_error(self.cfg, key, title, evidence, needs_owner=owner_only)
+            head = f"slot={slot}, exit={rc}\nlog: {logfile}\nreport: {report}\n\n"
+            problems: dict[tuple[str, str], str] = {}
+            if rc == 0 and error_lines:  # the report may name several different problems
+                for line in error_lines:
+                    kind = _problem(rc, stale_or_empty, [line], False)
+                    problems[kind] = f"{problems[kind]}\n{line}" if kind in problems else line
+            else:
+                problems[_problem(rc, stale_or_empty, error_lines, owner_only)] = details or report_text[:800]
+            for (key, title), text in problems.items():
+                self._notify_error(self.cfg, key, title, head + text, needs_owner=owner_only)
 
         return rc
