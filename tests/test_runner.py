@@ -105,12 +105,13 @@ def test_agent_report_is_used_and_html_lists_this_runs_actions(paths):
     assert "Skipped: nothing fresh" in html
 
 
-@pytest.mark.parametrize("via", ["report", "stop"])
+@pytest.mark.parametrize("via", ["report", "stop", "stop without report"])
 def test_checkpoint_session_is_not_a_success(paths, via):
     def claude(cmd, **kw):
         report = paths.reports / "2026-10-30-morning.txt"
-        report.write_text("Slot morning\n" + ("CHECKPOINT: login page\n" if via == "report" else ""))
-        if via == "stop":
+        if via != "stop without report":
+            report.write_text("Slot morning\n" + ("CHECKPOINT: login page\n" if via == "report" else ""))
+        if via != "report":
             paths.stop.write_text("2026-10-30T08:31:00 checkpoint/soft-warning: login page\n")
         return subprocess.CompletedProcess(cmd, 0)
 
@@ -118,6 +119,8 @@ def test_checkpoint_session_is_not_a_success(paths, via):
     r = runner(paths, FakeRun(paths, claude), notify_error=lambda c, title, d: alerts.append(title) or True)
     assert r("morning", now=True) == CHECKPOINT_RC
     assert f"=== end exit={CHECKPOINT_RC}" in (paths.logs / "2026-10-30-morning.log").read_text()
+    if via == "stop without report":
+        assert f"exit {CHECKPOINT_RC}" in (paths.reports / "2026-10-30-morning.txt").read_text()
     assert len(alerts) == 1 and f"exit={CHECKPOINT_RC}" in alerts[0]
 
 

@@ -272,6 +272,7 @@ class SessionRunner:
         except FileNotFoundError:
             rc = 127
             self._log(log, f"{self.cfg.runner.claude_bin!r} not found on PATH")
+
         # A report from an earlier run of the same slot does not count.
         # Allow 2s tolerance for filesystem timestamp resolution
         stale_or_empty = (
@@ -279,17 +280,17 @@ class SessionRunner:
             or report.stat().st_mtime < (begin - 2.0)
             or not report.read_text(encoding="utf-8").strip()
         )
+        tail = _tail(logfile, offset=log_start)
+        # The agent itself ends cleanly after a checkpoint; the session still failed.
+        if rc == 0 and self._stopped_at_checkpoint(tail if stale_or_empty else report.read_text(encoding="utf-8")):
+            rc = CHECKPOINT_RC
+            self._log(log, "session stopped at a LinkedIn checkpoint")
+        self._log(log, f"=== end exit={rc}")
         if stale_or_empty:
             tail = _tail(logfile, offset=log_start)
             report.write_text(fallback_text(slot, rc, tail, self.cfg.language), encoding="utf-8")
 
         report_text = report.read_text(encoding="utf-8")
-        # The agent itself ends cleanly after a checkpoint; the session still failed.
-        if rc == 0 and self._stopped_at_checkpoint(report_text):
-            rc = CHECKPOINT_RC
-            self._log(log, "session stopped at a LinkedIn checkpoint")
-        self._log(log, f"=== end exit={rc}")
-
         rows = [r for r in Store(self.paths).entries() if str(r["ts"]) >= since]
         notes = parse_notes(report_text, self.cfg.language)
         html.write_text(render_html(slot, self.cfg.mode, since, rows, notes, self.cfg.language), encoding="utf-8")

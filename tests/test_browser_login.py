@@ -16,6 +16,7 @@ class FakePage:
     def __init__(self, first, then=None, after_ms=0):
         self.first, self.then, self.after_ms = first, then, after_ms
         self.url, self.clock, self.gotos = "about:blank", 0, []
+        self.login_frames, self.dialog = [], ""
 
     def goto(self, url, **kw):
         self.gotos.append(url)
@@ -34,8 +35,22 @@ class FakePage:
 
     def evaluate(self, js):
         if "alerts" in js:
-            return {"body": "", "alerts": "", "frames": []}
+            on_login = browser.is_login_page(self.url)
+            return {
+                "body": "",
+                "alerts": "" if on_login else self.dialog,
+                "frames": self.login_frames if on_login else [],
+            }
         return {"profile_name": "Jan", "profile_url": "/in/jan/", "feed_items": 3, "start_post_visible": True}
+
+
+@pytest.fixture(autouse=True)
+def clock(monkeypatch):
+    """The sign-in deadline runs on the fake page's clock."""
+    pages = []
+    init = FakePage.__init__
+    monkeypatch.setattr(FakePage, "__init__", lambda self, *a, **kw: (init(self, *a, **kw), pages.append(self))[0])
+    monkeypatch.setattr(browser.time, "monotonic", lambda: pages[-1].clock / 1000)
 
 
 @pytest.fixture
@@ -81,6 +96,31 @@ def test_challenge_after_login_page_stops_without_another_visit(check):
     with pytest.raises(browser.CheckpointDetected, match="/checkpoint/"):
         check(page)
     assert page.gotos == [FEED]
+
+
+def test_challenges_in_the_page_stop_before_another_visit():
+    post = "https://www.linkedin.com/feed/update/urn:li:activity:1/"
+    captcha = FakePage(LOGIN)
+    captcha.login_frames = [{"src": "https://captcha.example/", "width": 300, "height": 300}]
+    modal = FakePage(LOGIN, FEED, after_ms=3000)
+    modal.dialog = "Verify it's you"
+    for page in (captcha, modal):
+        with pytest.raises(browser.CheckpointDetected):
+            browser._goto_with_retry(page, post)
+        assert page.gotos == [post]
+
+
+@pytest.mark.parametrize(
+    ("landed", "same"),
+    [
+        ("https://www.linkedin.com/search/results/content/?keywords=agenci%20AI&origin=x", True),
+        ("https://www.linkedin.com/search/results/content/?keywords=inne", False),
+        ("https://www.linkedin.com/search/results/content/", False),
+        ("https://www.linkedin.com/feed/?keywords=agenci%20AI", False),
+    ],
+)
+def test_same_destination_compares_the_query(landed, same):
+    assert browser._same_destination(landed, "https://linkedin.com/search/results/content?keywords=agenci+AI") is same
 
 
 @pytest.mark.parametrize(

@@ -28,11 +28,12 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from .settings import Config, Paths, find_cli
 
@@ -362,9 +363,10 @@ def camoufox_session(cfg: Config) -> Iterator[tuple[Any, Any]]:
             yield ctx, page
 
 
-def _ensure_no_checkpoint(page: Any) -> None:
+def _inspect_page(page: Any) -> dict[str, Any]:
+    """Body text, alert/dialog text and iframes of the current page."""
     try:
-        snap = page.evaluate(
+        return page.evaluate(
             """() => {
             const body = document.body ? (document.body.innerText || '') : '';
             const alerts = Array.from(
@@ -414,6 +416,10 @@ def _ensure_no_checkpoint(page: Any) -> None:
         )
     except Exception as exc:
         raise BrowserError(f"Failed to inspect page for checkpoint/alerts: {exc}") from exc
+
+
+def _ensure_no_checkpoint(page: Any) -> None:
+    snap = _inspect_page(page)
     reason = detect_checkpoint(
         page.url,
         page.title(),
@@ -441,28 +447,50 @@ def is_login_page(url: str) -> bool:
     return (host == "linkedin.com" or host.endswith(".linkedin.com")) and parts.path.rstrip("/") in LOGIN_PAGE_PATHS
 
 
-def _wait_for_auto_sign_in(page: Any) -> bool:
+def _wait_for_auto_sign_in(page: Any) -> None:
     """On the login page, only wait for LinkedIn's own "remember me" sign-in; never type or click.
 
     Closing the browser earlier interrupts that sign-in and leaves the profile logged out.
-    Returns True when LinkedIn left the login page (possibly for a checkpoint).
+    Raises CheckpointDetected on any challenge and when the login page stays.
     """
-    for _ in range(AUTO_SIGN_IN_WAIT_MS // 500):
+    deadline = time.monotonic() + AUTO_SIGN_IN_WAIT_MS / 1000
+    while is_login_page(page.url):
+        if time.monotonic() >= deadline:
+            raise CheckpointDetected(f"LinkedIn login page stayed, the profile is logged out: {page.url}")
+        try:
+            frames = _inspect_page(page)["frames"]
+        except BrowserError:  # the page is just navigating away
+            frames = []
+        frame = find_blocking_challenge_frame(frames)
+        if frame is not None:
+            raise CheckpointDetected(f"Visible challenge/CAPTCHA iframe on the login page (src={frame['src'][:120]})")
         page.wait_for_timeout(500)
-        if not is_login_page(page.url):
-            page.wait_for_load_state("domcontentloaded", timeout=30000)
-            return True
-    return False
+    reason = detect_checkpoint(page.url, "", "")
+    if reason:
+        raise CheckpointDetected(reason)
+    with contextlib.suppress(Exception):
+        page.wait_for_load_state("domcontentloaded", timeout=max(1000, (deadline - time.monotonic()) * 1000))
+    page.wait_for_timeout(2500)
+    _ensure_no_checkpoint(page)
+
+
+def _same_destination(landed: str, requested: str) -> bool:
+    a, b = urlsplit(landed), urlsplit(requested)
+    query = parse_qs(a.query)
+    return (
+        (a.hostname or "").removeprefix("www.") == (b.hostname or "").removeprefix("www.")
+        and unquote(a.path).rstrip("/") == unquote(b.path).rstrip("/")
+        and all(query.get(key) == value for key, value in parse_qs(b.query).items())
+    )
 
 
 def _goto_with_retry(page: Any, url: str, *, timeout: int = 45000, attempts: int = 2) -> None:
     _goto(page, url, timeout=timeout, attempts=attempts)
-    if not is_login_page(page.url) or not _wait_for_auto_sign_in(page):
+    if not is_login_page(page.url):
         return
-    if any(marker in page.url.lower() for marker in CHECKPOINT_URL_MARKERS):
-        return
+    _wait_for_auto_sign_in(page)
     print("NOTE: LinkedIn ended the session and signed the profile back in by itself", file=sys.stderr)
-    if urlsplit(page.url).path.rstrip("/") != urlsplit(url).path.rstrip("/"):
+    if not _same_destination(page.url, url):
         _goto(page, url, timeout=timeout, attempts=attempts)
 
 
