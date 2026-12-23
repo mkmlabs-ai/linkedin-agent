@@ -90,9 +90,7 @@ DEFAULTS: dict[str, Any] = {
     },
     "notify": {
         "command": None,
-        "telegram_on_error": True,
-        "telegram_env_file": "~/.config/mkm/secrets.env",
-        "telegram_min_interval_minutes": 60,
+        "alert_on_error": True,
     },
 }
 
@@ -151,6 +149,11 @@ class Paths:
     @property
     def submits(self) -> Path:
         return self.data / "submits.jsonl"
+
+    @property
+    def owner_verification(self) -> Path:
+        """Written by `bin/li browser` when only the owner can pass LinkedIn's verification."""
+        return self.data / ".owner-verification"
 
     @property
     def textgate(self) -> Path:
@@ -260,9 +263,7 @@ class Config:
     schedule_times: dict[str, tuple[int, int]]
     label_prefix: str
     notify_command: list[str] | None
-    telegram_on_error: bool
-    telegram_env_file: str
-    telegram_min_interval_minutes: float
+    alert_on_error: bool
     raw: dict[str, Any]
 
     @property
@@ -369,11 +370,6 @@ def parse_config(data: dict[str, Any]) -> Config:
         not isinstance(command, list) or not command or not all(isinstance(a, str) for a in command)
     ):
         raise ConfigError("notify.command: must be null or a non-empty list of strings")
-    telegram_on_error = bool(notify.get("telegram_on_error", True))
-    telegram_env_file = str(notify.get("telegram_env_file") or "~/.config/mkm/secrets.env")
-    min_interval = notify.get("telegram_min_interval_minutes", 60)
-    if isinstance(min_interval, bool) or not isinstance(min_interval, (int, float)) or not 0 <= min_interval <= 525600:
-        raise ConfigError("notify.telegram_min_interval_minutes: must be a number between 0 and 525600")
 
     r = raw["runner"]
     runner = Runner(
@@ -463,9 +459,7 @@ def parse_config(data: dict[str, Any]) -> Config:
         schedule_times=times,
         label_prefix=str(raw["schedule"]["label_prefix"]),
         notify_command=command,
-        telegram_on_error=telegram_on_error,
-        telegram_env_file=telegram_env_file,
-        telegram_min_interval_minutes=float(min_interval),
+        alert_on_error=bool(notify.get("alert_on_error", True)),
         raw=raw,
     )
 

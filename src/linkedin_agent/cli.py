@@ -469,6 +469,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return args.f(Paths(project_root()), args)
     except browser.CheckpointDetected as exc:
         print(f"CHECKPOINT: {exc}", file=sys.stderr)
+        if exc.owner_only:
+            Paths(project_root()).owner_verification.write_text(f"{now_iso()} {exc}\n", encoding="utf-8")
         return 3
     except browser.UncertainResult as exc:
         print(f"UNCERTAIN (do not retry, do not log as published): {exc}", file=sys.stderr)

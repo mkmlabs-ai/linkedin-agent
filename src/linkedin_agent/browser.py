@@ -69,6 +69,22 @@ CHECKPOINT_TEXT_MARKERS = (
     "zaloguj się na linkedin",
 )
 
+# On a checkpoint page only: verifications that need the owner's ID document, LinkedIn app or phone.
+# An e-mailed code, CAPTCHA or plain login is not one of them, a repair worker looks at those first.
+OWNER_ONLY_TEXT_MARKERS = (
+    "government-issued id",
+    "government id",
+    "dokument tożsamości",
+    "dokumentu tożsamości",
+    "check your linkedin app",
+    "open your linkedin app",
+    "sprawdź aplikację linkedin",
+    "otwórz aplikację linkedin",
+    "code to your phone",
+    "sent to your phone",
+    "wiadomość sms",
+)
+
 CHALLENGE_IFRAME_SRC_MARKERS = (
     "captcha",
     "challenge",
@@ -91,7 +107,14 @@ class BrowserError(RuntimeError):
 
 
 class CheckpointDetected(BrowserError):
-    """Raised when LinkedIn shows a login wall, CAPTCHA, checkpoint, or soft warning."""
+    """Raised when LinkedIn shows a login wall, CAPTCHA, checkpoint, or soft warning.
+
+    ``owner_only``: the page asks for something only the account owner has (ID, app, phone).
+    """
+
+    def __init__(self, reason: str, *, owner_only: bool = False) -> None:
+        super().__init__(reason)
+        self.owner_only = owner_only
 
 
 class UncertainResult(BrowserError):
@@ -246,6 +269,13 @@ def detect_checkpoint(
         if marker in sampled:
             return f"Page text matched checkpoint/soft-warning ({marker})"
     return None
+
+
+def needs_the_owner(url: str, body_text: str) -> bool:
+    """True when a LinkedIn checkpoint page asks for the owner's ID document, app or phone."""
+    path = urlsplit(url or "").path.lower()
+    text = " ".join((body_text or "").lower().split())
+    return ("/checkpoint/" in path or "/challenge/" in path) and any(m in text for m in OWNER_ONLY_TEXT_MARKERS)
 
 
 def fingerprint_path_for(profile_dir: Path) -> Path:
@@ -428,7 +458,7 @@ def _ensure_no_checkpoint(page: Any) -> None:
         iframes=snap.get("frames") or [],
     )
     if reason:
-        raise CheckpointDetected(reason)
+        raise CheckpointDetected(reason, owner_only=needs_the_owner(page.url, snap.get("body", "")))
 
 
 def _typing_delay(cfg: Config) -> int:
@@ -467,7 +497,13 @@ def _wait_for_auto_sign_in(page: Any) -> None:
         page.wait_for_timeout(500)
     reason = detect_checkpoint(page.url, "", "")
     if reason:
-        raise CheckpointDetected(reason)
+        # Read the page too: it tells whether only the owner can pass this verification.
+        with contextlib.suppress(Exception):
+            page.wait_for_load_state("domcontentloaded", timeout=5000)
+        body = ""
+        with contextlib.suppress(BrowserError):
+            body = _inspect_page(page)["body"]
+        raise CheckpointDetected(reason, owner_only=needs_the_owner(page.url, body))
     with contextlib.suppress(Exception):
         page.wait_for_load_state("domcontentloaded", timeout=max(1000, (deadline - time.monotonic()) * 1000))
     page.wait_for_timeout(2500)

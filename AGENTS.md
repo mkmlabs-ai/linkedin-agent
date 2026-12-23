@@ -8,7 +8,7 @@ When invoked with `Run the linkedin-session skill for slot=<slot>...`:
 - You run exactly one session of the `linkedin-session` skill for the slot given in the prompt. Load that skill first (`.agents/skills/linkedin-session/SKILL.md`) and follow it step by step.
 - Fail fast at session start if `data/voice.md` or `data/topics.md` are still unfilled templates.
 - Every outbound text (post, comment, reply, first comment, or approval-only follow-up draft) MUST follow the global `copywriting` skill (`/home/ubuntu/orca/projects/BRAIN/claude/skills/copywriting/SKILL.md` or `writing.copywriting_skill` in config) and pass through `bin/li finalize --kind <kind> --draft <file>` (which runs `/usr/local/bin/humanizer` and `strip-watermarks.py --check`).
-- Hard stop on any humanizer error (`exit 3`): NEVER publish raw unhumanized text, never fall back to another engine, and let the runner/gate notify the owner on Telegram.
+- Hard stop on any humanizer error (`exit 3`): NEVER publish raw unhumanized text, never fall back to another engine, and let the runner/gate report it to a repair worker (`alert-to-worker`, source `linkedin-agent`). Never message the owner yourself.
 - Before submitting any live action, record pre-publish intent (`bin/li intent`), publish the exact contents of `*.final.txt`, and log with `bin/li log ... --text-file <final>`. `bin/li log` rejects any ungated outbound text (`UNGATED`, exit 2).
 - Use the host-appropriate browser: `ego-browser` (Ego Lite) on macOS, or Camoufox (`~/.camoufox/linkedin` via `bin/li browser ...` and `garaz-socks` `socks5://127.0.0.1:1080`) on Linux (`dedi_mati_ovh`).
 - Work only inside the project root (the current directory). Do not edit files outside `data/`.

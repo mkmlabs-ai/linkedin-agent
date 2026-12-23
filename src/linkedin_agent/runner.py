@@ -3,7 +3,7 @@
 Order: STOP file -> weekend/random-skip check -> random jitter -> STOP again ->
 exclusive lock -> start the browser -> run the operator agent with a hard
 timeout -> make sure a report exists -> render HTML -> optional notification
-command -> Telegram error alert on any failure.
+command -> repair task (alert-to-worker) on any failure.
 """
 
 from __future__ import annotations
@@ -173,6 +173,25 @@ def _report_error_lines(report_text: str) -> list[str]:
     return [ln.strip() for ln in report_text.splitlines() if ln.strip().lower().startswith(_ALERT_PREFIXES)]
 
 
+def _problem(rc: int, no_report: bool, error_lines: list[str], owner_only: bool) -> tuple[str, str]:
+    """Stable alert key and title for the kind of problem; the run's details go to the evidence."""
+    if owner_only:
+        return "owner-verification", "LinkedIn: weryfikacja, którą może przejść tylko właściciel"
+    if rc == CHECKPOINT_RC:
+        return "session-checkpoint", "LinkedIn: sesja zatrzymana na checkpoincie"
+    if rc == TIMEOUT_RC:
+        return "session-timeout", "LinkedIn: sesja przekroczyła limit czasu"
+    if rc == 127:
+        return "session-no-cli", "LinkedIn: brak programu claude, sesja nie ruszyła"
+    if rc != 0:
+        return "session-failed", "LinkedIn: sesja zakończyła się błędem"
+    if any(ln.lower().startswith("humanizer_error") for ln in error_lines):
+        return "humanizer", "LinkedIn: błąd bramki tekstu (humanizer)"
+    if no_report:
+        return "session-no-report", "LinkedIn: sesja nie zapisała raportu"
+    return "session-problems", "LinkedIn: sesja zgłosiła problemy"
+
+
 class SessionRunner:
     def __init__(
         self,
@@ -184,12 +203,12 @@ class SessionRunner:
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], datetime] = datetime.now,
         rand: Callable[[], float] = random.random,
-        notify_error: Callable[[Config, str, str], bool] | None = None,
+        notify_error: Callable[..., bool] | None = None,
     ) -> None:
         self.paths, self.cfg = paths, cfg
         self._run, self._run_agent, self._sleep, self._clock = run, run_agent, sleep, clock
         self._rand = rand
-        self._notify_error = notify_error or notify.send_telegram_error
+        self._notify_error = notify_error or notify.report_problem
 
     def _log(self, fh: IO[str], msg: str) -> None:
         fh.write(f"{self._clock().isoformat(timespec='seconds')} {msg}\n")
@@ -223,7 +242,9 @@ class SessionRunner:
                     return self._session(slot, day, log, logfile)
                 except Exception as exc:
                     self._log(log, f"unhandled session exception: {exc!r}")
-                    self._notify_error(self.cfg, f"Nieoczekiwany wyjątek sesji (slot={slot})", repr(exc))
+                    self._notify_error(
+                        self.cfg, "session-crash", "LinkedIn: nieoczekiwany wyjątek sesji", f"slot={slot}\n{exc!r}"
+                    )
                     raise
 
     def _ensure_browser(self, log: IO[str]) -> None:
@@ -256,6 +277,7 @@ class SessionRunner:
         log_start = logfile.stat().st_size
         self._ensure_browser(log)
 
+        self.paths.owner_verification.unlink(missing_ok=True)
         self._log(log, f"=== start slot={slot} mode={self.cfg.mode}")
         since = now_iso(self._clock())
         begin = time.time()
@@ -307,12 +329,14 @@ class SessionRunner:
 
         error_lines = _report_error_lines(report_text)
         if rc != 0 or stale_or_empty or error_lines:
-            reason = f"slot={slot}, exit={rc}"
             log_tail = _tail(logfile, 15, log_start)
             if stale_or_empty and rc == 0 and not error_lines:
                 details = "Agent zakończył z kodem 0, ale nie zapisał świeżego raportu.\n" + log_tail
             else:
                 details = "\n".join(error_lines) if error_lines else log_tail
-            self._notify_error(self.cfg, f"Sesja nie powiodła się ({reason})", details or report_text[:800])
+            owner_only = self.paths.owner_verification.exists()
+            key, title = _problem(rc, stale_or_empty, error_lines, owner_only)
+            evidence = f"slot={slot}, exit={rc}\nlog: {logfile}\nreport: {report}\n\n{details or report_text[:800]}"
+            self._notify_error(self.cfg, key, title, evidence, needs_owner=owner_only)
 
         return rc

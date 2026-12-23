@@ -51,7 +51,7 @@ def _no_real_claude(monkeypatch):
 
 
 def runner(paths, fake, **kw):
-    kw.setdefault("notify_error", lambda cfg, title, details: False)
+    kw.setdefault("notify_error", lambda *a, **kw: False)
     kw.setdefault("run", fake)
     return SessionRunner(paths, load_config(paths), run_agent=fake.agent, sleep=lambda s: None, clock=lambda: NOW, **kw)
 
@@ -116,12 +116,14 @@ def test_checkpoint_session_is_not_a_success(paths, via):
         return subprocess.CompletedProcess(cmd, 0)
 
     alerts = []
-    r = runner(paths, FakeRun(paths, claude), notify_error=lambda c, title, d: alerts.append(title) or True)
+    r = runner(paths, FakeRun(paths, claude), notify_error=lambda *a, **kw: alerts.append((*a[1:], kw)) or True)
     assert r("morning", now=True) == CHECKPOINT_RC
     assert f"=== end exit={CHECKPOINT_RC}" in (paths.logs / "2026-10-30-morning.log").read_text()
     if via == "stop without report":
         assert f"exit {CHECKPOINT_RC}" in (paths.reports / "2026-10-30-morning.txt").read_text()
-    assert len(alerts) == 1 and f"exit={CHECKPOINT_RC}" in alerts[0]
+    ((key, title, evidence, kw),) = alerts
+    assert key == "session-checkpoint" and kw == {"needs_owner": False}
+    assert f"slot=morning, exit={CHECKPOINT_RC}" in evidence and "morning" not in title
 
 
 def test_owner_stop_during_session_stays_a_success(paths):
@@ -273,17 +275,53 @@ def test_agent_gets_extended_path(tmp_path, monkeypatch):
     assert "/.local/bin" in out.read_text()
 
 
-def test_default_notifier_cannot_reach_telegram_from_tests(paths, tmp_path, write_config):
+def test_default_notifier_cannot_alert_from_tests(paths, monkeypatch):
     """Regression: a runner built without notify_error sent real alerts on every pytest run."""
-    env_file = tmp_path / "secrets.env"
-    env_file.write_text("TELEGRAM_NOTIFY_BOT_TOKEN=tok\nTELEGRAM_NOTIFY_CHAT_ID=1\n")
-    write_config(notify={"telegram_on_error": True, "telegram_env_file": str(env_file)})
+    monkeypatch.setattr("linkedin_agent.notify.find_cli", lambda name: name)
     fake = FakeRun(paths)
     r = SessionRunner(
         paths, load_config(paths), run=fake, run_agent=fake.agent, sleep=lambda s: None, clock=lambda: NOW
     )
-    with pytest.raises(AssertionError, match="real Telegram alert"):
+    with pytest.raises(AssertionError, match="real alert"):
         r("morning", now=True)
+
+
+@pytest.mark.parametrize("fresh", [True, False])
+def test_owner_is_asked_only_for_this_sessions_owner_only_verification(paths, fresh):
+    paths.owner_verification.write_text("left by an earlier session\n")
+
+    def claude(cmd, **kw):
+        (paths.reports / "2026-10-30-morning.txt").write_text("CHECKPOINT: weryfikacja\n")
+        if fresh:
+            paths.owner_verification.write_text("app\n")
+        return subprocess.CompletedProcess(cmd, 0)
+
+    alerts = []
+    r = runner(paths, FakeRun(paths, claude), notify_error=lambda *a, **kw: alerts.append((a[1], kw)) or True)
+    assert r("morning", now=True) == CHECKPOINT_RC
+    assert alerts == [("owner-verification" if fresh else "session-checkpoint", {"needs_owner": fresh})]
+
+
+@pytest.mark.parametrize(
+    ("rc", "report", "key"),
+    [
+        (TIMEOUT_RC, "Slot", "session-timeout"),
+        (127, "Slot", "session-no-cli"),
+        (1, "Slot", "session-failed"),
+        (0, None, "session-no-report"),
+        (0, "HUMANIZER_ERROR x", "humanizer"),
+        (0, "Problemy: x", "session-problems"),
+    ],
+)
+def test_each_kind_of_problem_has_its_own_key(paths, rc, report, key):
+    def claude(cmd, **kw):
+        if report:
+            (paths.reports / "2026-10-30-evening.txt").write_text(report + "\n")
+        return subprocess.CompletedProcess(cmd, rc)
+
+    keys = []
+    runner(paths, FakeRun(paths, claude), notify_error=lambda *a, **kw: keys.append(a[1]) or True)("evening", now=True)
+    assert keys == [key]
 
 
 def test_alert_quotes_only_this_runs_log(paths):
@@ -291,7 +329,7 @@ def test_alert_quotes_only_this_runs_log(paths):
     (paths.logs / "2026-10-30-morning.log").write_text("OLD RUN LINE\n")
     alerts = []
     fake = FakeRun(paths)
-    runner(paths, fake, notify_error=lambda c, t, d: alerts.append(d) or True)("morning", now=True)
+    runner(paths, fake, notify_error=lambda c, k, t, d, **kw: alerts.append(d) or True)("morning", now=True)
     assert "=== end exit=0" in alerts[0] and "OLD RUN LINE" not in alerts[0]
     assert "OLD RUN LINE" not in (paths.reports / "2026-10-30-morning.txt").read_text()
 

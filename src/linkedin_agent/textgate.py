@@ -6,7 +6,7 @@ followup) must pass through:
    hashtag and URL rules).
 2. Global humanizer ``/usr/local/bin/humanizer`` (exclusively
    Claude Opus 5.6 medium; hard stop on exit 3 / timeout / SSH error
-   with Telegram alert).
+   with a repair task via alert-to-worker).
 3. Global ``strip-watermarks.py --in-place`` + ``--check`` (must exit 0) plus
    typographic check (zero em/en-dashes and zero ``" - "`` between clauses).
 4. Post-lint (length, placeholders, and number/claim check against draft +
@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from .notify import send_telegram_error
+from .notify import report_problem
 from .proof import load_proof_numbers
 from .settings import Config, Paths
 from .state import now_iso
@@ -200,7 +200,7 @@ def finalize_draft(
     copywriting_path = Path(cfg.writing.copywriting_skill)
     if not copywriting_path.exists():
         msg = f"copywriting skill not found at {copywriting_path}"
-        send_telegram_error(cfg, "Brak skilla copywriting (twardy STOP)", msg)
+        report_problem(cfg, "copywriting-skill", "Brak skilla copywriting (twardy STOP)", msg)
         return GateResult(EXIT_HUMANIZER_ERROR, f"HUMANIZER_ERROR {msg}")
 
     pre_errors = lint_text(body, kind, check_dashes=False)
@@ -221,7 +221,7 @@ def finalize_draft(
         )
     except subprocess.TimeoutExpired:
         msg = f"humanizer timeout after {cfg.writing.humanizer_timeout_s:g}s ({draft_path.name})"
-        send_telegram_error(cfg, "Humanizer timeout (twardy STOP)", msg)
+        report_problem(cfg, "humanizer", "Humanizer timeout (twardy STOP)", msg)
         _append_gate_log(
             paths,
             {
@@ -235,7 +235,7 @@ def finalize_draft(
         return GateResult(EXIT_HUMANIZER_ERROR, f"HUMANIZER_ERROR {msg}")
     except OSError as exc:
         msg = f"humanizer exec failed: {exc}"
-        send_telegram_error(cfg, "Humanizer niedostępny (twardy STOP)", msg)
+        report_problem(cfg, "humanizer", "Humanizer niedostępny (twardy STOP)", msg)
         _append_gate_log(
             paths,
             {"ts": now_iso(), "kind": kind, "draft": str(draft_path), "status": "os_error", "error": str(exc)},
@@ -264,7 +264,7 @@ def finalize_draft(
     if res.returncode != 0 or not (res.stdout or "").strip():
         err_detail = (res.stderr or res.stdout or f"exit={res.returncode}").strip()
         msg = f"humanizer failed rc={res.returncode} ({draft_path.name}): {err_detail}"
-        send_telegram_error(cfg, "Humanizer error (twardy STOP)", msg)
+        report_problem(cfg, "humanizer", "Humanizer error (twardy STOP)", msg)
         _append_gate_log(
             paths,
             {
@@ -288,7 +288,7 @@ def finalize_draft(
     strip_bin = Path(cfg.writing.strip_bin)
     if not strip_bin.exists():
         msg = f"strip-watermarks.py not found at {strip_bin}"
-        send_telegram_error(cfg, "Brak strip-watermarks.py (twardy STOP)", msg)
+        report_problem(cfg, "strip-watermarks", "Brak strip-watermarks.py (twardy STOP)", msg)
         return GateResult(EXIT_HUMANIZER_ERROR, f"HUMANIZER_ERROR {msg}")
 
     try:
@@ -301,11 +301,11 @@ def finalize_draft(
         )
     except (subprocess.TimeoutExpired, OSError) as exc:
         msg = f"strip-watermarks exec failed: {exc}"
-        send_telegram_error(cfg, "Błąd strip-watermarks.py (twardy STOP)", msg)
+        report_problem(cfg, "strip-watermarks", "Błąd strip-watermarks.py (twardy STOP)", msg)
         return GateResult(EXIT_HUMANIZER_ERROR, f"HUMANIZER_ERROR {msg}")
     if strip_res.returncode != 0:
         msg = f"strip-watermarks failed rc={strip_res.returncode}: {(strip_res.stderr or strip_res.stdout).strip()}"
-        send_telegram_error(cfg, "Błąd strip-watermarks.py (twardy STOP)", msg)
+        report_problem(cfg, "strip-watermarks", "Błąd strip-watermarks.py (twardy STOP)", msg)
         return GateResult(EXIT_HUMANIZER_ERROR, f"HUMANIZER_ERROR {msg}")
     try:
         strip_counts = json.loads(strip_res.stdout) if strip_res.stdout.strip() else {}
@@ -322,7 +322,7 @@ def finalize_draft(
         )
     except (subprocess.TimeoutExpired, OSError) as exc:
         msg = f"strip-watermarks --check exec failed: {exc}"
-        send_telegram_error(cfg, "Błąd strip-watermarks.py (twardy STOP)", msg)
+        report_problem(cfg, "strip-watermarks", "Błąd strip-watermarks.py (twardy STOP)", msg)
         return GateResult(EXIT_HUMANIZER_ERROR, f"HUMANIZER_ERROR {msg}")
     if check_res.returncode != 0:
         msg = f"strip-watermarks --check failed: {(check_res.stderr or check_res.stdout).strip()}"

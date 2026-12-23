@@ -63,8 +63,6 @@
   },
   "notify": {
     "command": null,
-    "telegram_on_error": true,
-    "telegram_env_file": "~/.config/mkm/secrets.env",
-    "telegram_min_interval_minutes": 60
+    "alert_on_error": true
   }
 }

@@ -2,7 +2,7 @@
 
 import pytest
 
-from linkedin_agent import browser
+from linkedin_agent import browser, cli
 from linkedin_agent.settings import parse_config
 
 FEED = "https://www.linkedin.com/feed/"
@@ -130,3 +130,29 @@ def test_only_the_plain_login_page_is_waited_on(url):
     page = FakePage(url)
     browser._goto_with_retry(page, FEED)
     assert not browser.is_login_page(url) and page.clock == 0
+
+
+@pytest.mark.parametrize(
+    ("url", "body", "owner"),
+    [
+        (CHALLENGE, "Check your LinkedIn app\nWe sent a notification", True),
+        (CHALLENGE, "Prześlij dokument tożsamości", True),
+        (CHALLENGE, "Enter the code we sent to your email", False),
+        (CHALLENGE, "", False),
+        (LOGIN, "Check your LinkedIn app", False),
+        ("https://www.linkedin.com/feed/update/1/?x=/checkpoint/", "government ID", False),
+    ],
+)
+def test_only_id_app_or_phone_checks_need_the_owner(url, body, owner):
+    assert browser.needs_the_owner(url, body) is owner
+
+
+def test_cli_marks_an_owner_only_verification_for_the_runner(paths, monkeypatch):
+    def check_session(cfg):
+        raise browser.CheckpointDetected("app", owner_only=owner)
+
+    monkeypatch.setattr(browser, "camoufox_importable", lambda: True)
+    monkeypatch.setattr(browser, "check_session", check_session)
+    for owner in (False, True):
+        assert cli.main(["browser", "check-session"]) == 3
+        assert paths.owner_verification.exists() is owner

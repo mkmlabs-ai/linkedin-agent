@@ -1,4 +1,4 @@
-"""Tests for mandatory textgate, Telegram error alerts, and Stage 2 expert positioning."""
+"""Tests for mandatory textgate, problem alerts, and Stage 2 expert positioning."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from linkedin_agent.cli import main
-from linkedin_agent.notify import send_telegram_error
+from linkedin_agent.notify import report_problem
 from linkedin_agent.proof import load_proof_cards, load_proof_numbers
 from linkedin_agent.relationships import compute_metrics, record_relation
 from linkedin_agent.runner import SessionRunner
@@ -46,7 +46,7 @@ def test_finalize_success_with_real_strip_watermarks(paths, write_config, tmp_pa
     write_config(
         mode="live",
         writing={"engine": "opus", "strip_bin": str(REAL_STRIP)},
-        notify={"telegram_on_error": False},
+        notify={"alert_on_error": False},
     )
     cfg = load_config(paths)
     draft = tmp_path / "comment.md"
@@ -82,7 +82,7 @@ def test_finalize_success_with_real_strip_watermarks(paths, write_config, tmp_pa
     ],
 )
 def test_finalize_pre_lint_rejects_bad_drafts(paths, write_config, tmp_path, kind, text, expected_err):
-    write_config(notify={"telegram_on_error": False})
+    write_config(notify={"alert_on_error": False})
     cfg = load_config(paths)
     draft = tmp_path / "bad.md"
     draft.write_text(text, encoding="utf-8")
@@ -92,7 +92,7 @@ def test_finalize_pre_lint_rejects_bad_drafts(paths, write_config, tmp_path, kin
 
 
 def test_finalize_fact_safety_saves_stderr(paths, write_config, tmp_path):
-    write_config(notify={"telegram_on_error": False})
+    write_config(notify={"alert_on_error": False})
     cfg = load_config(paths)
     draft = tmp_path / "fs.md"
     draft.write_text("Mieliśmy 12 awarii w tygodniu przez brak idempotencji.\n")
@@ -106,16 +106,16 @@ def test_finalize_fact_safety_saves_stderr(paths, write_config, tmp_path):
     assert not (tmp_path / "fs.final.txt").exists()
 
 
-def test_finalize_humanizer_exit3_hard_stops_and_alerts_telegram(paths, write_config, tmp_path, monkeypatch):
-    write_config(notify={"telegram_on_error": True})
+def test_finalize_humanizer_exit3_hard_stops_and_alerts(paths, write_config, tmp_path, monkeypatch):
+    write_config(notify={"alert_on_error": True})
     cfg = load_config(paths)
     draft = tmp_path / "err.md"
     draft.write_text("Konkretny komentarz ekspercki o kosztach ewaluacji modeli.\n")
 
     alerts: list[tuple[str, str]] = []
     monkeypatch.setattr(
-        "linkedin_agent.textgate.send_telegram_error",
-        lambda c, title, details: alerts.append((title, details)) or True,
+        "linkedin_agent.textgate.report_problem",
+        lambda c, key, title, details: alerts.append((key, details)) or True,
     )
 
     def fake_run(cmd, **kw):
@@ -125,13 +125,13 @@ def test_finalize_humanizer_exit3_hard_stops_and_alerts_telegram(paths, write_co
     assert res.rc == EXIT_HUMANIZER_ERROR
     assert not (tmp_path / "err.final.txt").exists()
     assert len(alerts) == 1
-    assert "Humanizer" in alerts[0][0]
+    assert alerts[0][0] == "humanizer"
 
 
 def test_finalize_rejects_unverified_introduced_numbers_unless_in_proof(paths, write_config, tmp_path):
     if not REAL_STRIP.exists():
         pytest.skip("global strip-watermarks.py not present")
-    write_config(writing={"engine": "opus", "strip_bin": str(REAL_STRIP)}, notify={"telegram_on_error": False})
+    write_config(writing={"engine": "opus", "strip_bin": str(REAL_STRIP)}, notify={"alert_on_error": False})
     cfg = load_config(paths)
     draft = tmp_path / "num.md"
     draft.write_text("Na produkcji warto mierzyć koszt fallbacku modeli.\n")
@@ -170,85 +170,33 @@ def test_finalize_rejects_unverified_introduced_numbers_unless_in_proof(paths, w
     assert res2.rc == EXIT_OK
 
 
-def test_telegram_notifier_reads_env_file_and_strips_dashes(tmp_path):
-    env_file = tmp_path / "secrets.env"
-    env_file.write_text("TELEGRAM_NOTIFY_BOT_TOKEN='tok123'\nTELEGRAM_NOTIFY_CHAT_ID='999'\n")
-    cfg = parse_config({"notify": {"telegram_on_error": True, "telegram_env_file": str(env_file)}})
-    captured: list[tuple[str, dict]] = []
+def test_report_problem_goes_to_alert_to_worker(monkeypatch, capsys):
+    cfg = parse_config({})
+    calls = []
+    rc = [0]
 
-    class FakeResp:
-        status = 200
+    def run(cmd, **kw):
+        calls.append((cmd, kw["input"]))
+        return subprocess.CompletedProcess(cmd, rc[0], stdout="", stderr="spool full")
 
-        def __enter__(self):
-            return self
+    monkeypatch.setattr("linkedin_agent.notify._run", run)
+    monkeypatch.setattr("linkedin_agent.notify.find_cli", lambda name: f"/bin/{name}")
+    base = ["/bin/alert-to-worker", "report", "--source", "linkedin-agent", "--key", "k", "--project", "LINKEDIN-AGENT"]
+    assert report_problem(cfg, "k", "T", "details") is True
+    assert calls[-1] == ([*base, "--title", "T"], "details")
+    assert report_problem(cfg, "k", "T", "d", needs_owner=True) is True
+    assert calls[-1][0][len(base) + 2 : -1] == ["--needs-owner", "access", "--question"]
+    rc[0] = 1
+    assert report_problem(cfg, "k", "T", "d") is False and "spool full" in capsys.readouterr().err
 
-        def __exit__(self, *a):
-            return False
-
-    def fake_urlopen(req, timeout=10.0):
-        captured.append((req.full_url, json.loads(req.data.decode("utf-8"))))
-        return FakeResp()
-
-    ok = send_telegram_error(cfg, "Błąd \u2014 sesji", "Szczegóły \u2013 test", urlopen=fake_urlopen)
-    assert ok is True
-    assert captured[0][0] == "https://api.telegram.org/bottok123/sendMessage"
-    assert captured[0][1]["chat_id"] == "999"
-    assert "\u2014" not in captured[0][1]["text"]
-    assert "\u2013" not in captured[0][1]["text"]
-
-
-def test_telegram_alert_with_same_title_is_rate_limited(tmp_path):
-    env_file = tmp_path / "secrets.env"
-    env_file.write_text("TELEGRAM_NOTIFY_BOT_TOKEN=tok\nTELEGRAM_NOTIFY_CHAT_ID=1\n")
-    cfg = parse_config({"notify": {"telegram_env_file": str(env_file), "telegram_min_interval_minutes": 60}})
-    sent: list[str] = []
-    clock = [1000.0]
-
-    class Resp:
-        status = 200
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-    def urlopen(req, timeout=10.0):
-        sent.append(json.loads(req.data)["text"])
-        return Resp()
-
-    def send(title):
-        return send_telegram_error(cfg, title, "d", urlopen=urlopen, now=lambda: clock[0])
-
-    assert send("A") is True
-    assert send("A") is False  # repeat inside the window: suppressed
-    assert send("B") is True  # a different failure still gets through
-    clock[0] += 3601
-    assert send("A") is True
-    assert len(sent) == 3
-
-    off = parse_config({"notify": {"telegram_env_file": str(env_file), "telegram_min_interval_minutes": 0}})
-    assert send_telegram_error(off, "A", "d", urlopen=urlopen, now=lambda: clock[0]) is True
-    clock[0] -= 100000  # clock set backwards: the cooldown still holds
-    assert send("A") is False
-    clock[0] += 3601  # ...but only for one window counted from the corrected clock
-    assert send("A") is True
-    for bad in (-1, float("nan"), float("inf")):
-        with pytest.raises(ConfigError, match="telegram_min_interval_minutes"):
-            parse_config({"notify": {"telegram_min_interval_minutes": bad}})
+    monkeypatch.setattr("linkedin_agent.notify._run", lambda *a, **kw: (_ for _ in ()).throw(OSError("gone")))
+    assert report_problem(cfg, "k", "T", "d") is False
+    monkeypatch.setattr("linkedin_agent.notify.find_cli", lambda name: None)
+    assert report_problem(cfg, "k", "T", "d") is False
+    assert report_problem(parse_config({"notify": {"alert_on_error": False}}), "k", "T", "d") is False
 
 
-def test_alert_state_ignores_garbage(tmp_path):
-    from linkedin_agent.notify import _load_state
-
-    f = tmp_path / "s.json"
-    f.write_text('{"a": 1e999, "b": ' + "1" + "0" * 400 + ', "c": true, "d": "x", "e": 5}')
-    assert _load_state(f) == {"e": 5.0}
-    f.write_text("[1]")
-    assert _load_state(f) == {}
-
-
-def test_runner_alerts_telegram_on_failure_and_respects_weekend_and_skip(paths, write_config, monkeypatch):
+def test_runner_alerts_on_failure_and_respects_weekend_and_skip(paths, write_config, monkeypatch):
     monkeypatch.setattr("linkedin_agent.runner.find_cli", lambda name: None)
     write_config(weekend_slots=["morning"], session_skip_probability=0.5)
     cfg = load_config(paths)
@@ -265,7 +213,7 @@ def test_runner_alerts_telegram_on_failure_and_respects_weekend_and_skip(paths, 
         sleep=lambda s: None,
         clock=lambda: sat,
         rand=lambda: 0.9,
-        notify_error=lambda c, t, d: alerts.append((t, d)) or True,
+        notify_error=lambda c, k, t, d, **kw: alerts.append((t, d)) or True,
     )
     assert r("midday", now=False) == 0
     assert calls == [] and alerts == []
@@ -280,12 +228,12 @@ def test_runner_alerts_telegram_on_failure_and_respects_weekend_and_skip(paths, 
         sleep=lambda s: None,
         clock=lambda: mon,
         rand=lambda: 0.1,
-        notify_error=lambda c, t, d: alerts.append((t, d)) or True,
+        notify_error=lambda c, k, t, d, **kw: alerts.append((t, d)) or True,
     )
     assert r_skip("morning", now=False) == 0
     assert calls == []
 
-    # Failed session must trigger Telegram alert
+    # Failed session must trigger an alert
     r_fail = SessionRunner(
         paths,
         cfg,
@@ -294,7 +242,7 @@ def test_runner_alerts_telegram_on_failure_and_respects_weekend_and_skip(paths, 
         sleep=lambda s: None,
         clock=lambda: mon,
         rand=lambda: 0.9,
-        notify_error=lambda c, t, d: alerts.append((t, d)) or True,
+        notify_error=lambda c, k, t, d, **kw: alerts.append((t, d)) or True,
     )
     assert r_fail("morning", now=True) == 1
     assert len(alerts) == 1
@@ -515,7 +463,7 @@ def test_review_regressions_p1_and_p2(paths, write_config, tmp_path):
     u = usage(cfg, [], {"started": now.isoformat(timespec="seconds")}, now, intents=store.intents())
     assert not u.allows("post")
 
-    # 6. Stale/empty report on rc=0 triggers Telegram error alert
+    # 6. Stale/empty report on rc=0 triggers an alert
     alerts: list[tuple[str, str]] = []
     r = SessionRunner(
         paths,
@@ -525,7 +473,7 @@ def test_review_regressions_p1_and_p2(paths, write_config, tmp_path):
         sleep=lambda s: None,
         clock=lambda: now,
         rand=lambda: 0.9,
-        notify_error=lambda c, t, d: alerts.append((t, d)) or True,
+        notify_error=lambda c, k, t, d, **kw: alerts.append((t, d)) or True,
     )
     assert r("morning", now=True) == 0
     assert len(alerts) == 1
@@ -579,7 +527,7 @@ def test_review_regressions_p1_and_p2(paths, write_config, tmp_path):
 
     # 9. ---SOURCES--- exception applies ONLY to post with >=2 independent HTTPS domains
     if REAL_STRIP.exists():
-        write_config(writing={"engine": "opus", "strip_bin": str(REAL_STRIP)}, notify={"telegram_on_error": False})
+        write_config(writing={"engine": "opus", "strip_bin": str(REAL_STRIP)}, notify={"alert_on_error": False})
         cfg_gate = load_config(paths)
         same_host_post = tmp_path / "same_host_post.md"
         same_host_post.write_text(

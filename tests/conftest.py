@@ -30,32 +30,10 @@ def write_config(paths):
 
 
 @pytest.fixture(autouse=True)
-def _no_real_telegram(monkeypatch, tmp_path):
-    """No test may reach Telegram: a runner built without ``notify_error`` used
-    to send a real alert to the owner on every test run."""
+def _no_real_alert(monkeypatch):
+    """No test may start a repair worker or message the owner."""
 
     def blocked(*args, **kwargs):
-        raise AssertionError("a test tried to send a real Telegram alert; inject notify_error or urlopen")
+        raise AssertionError("a test tried to send a real alert; inject notify_error or notify._run")
 
-    monkeypatch.setattr("linkedin_agent.notify._urlopen", blocked)
-    from linkedin_agent import notify
-
-    real_read = notify._read_env_file
-    home = Path.home().resolve()
-
-    def read_env_file(path):
-        # only files a test created itself; never the owner's real secrets
-        resolved = Path(path).resolve()
-        return {} if home == resolved or home in resolved.parents else real_read(path)
-
-    monkeypatch.setattr("linkedin_agent.notify._read_env_file", read_env_file)
-    monkeypatch.setattr("linkedin_agent.notify._state_file", lambda: tmp_path / "alert-state.json")
-    for name in (
-        "LINKEDIN_TELEGRAM_BOT_TOKEN",
-        "TELEGRAM_NOTIFY_BOT_TOKEN",
-        "TELEGRAM_BOT_TOKEN",
-        "LINKEDIN_TELEGRAM_CHAT_ID",
-        "TELEGRAM_NOTIFY_CHAT_ID",
-        "TELEGRAM_CHAT_ID",
-    ):
-        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr("linkedin_agent.notify._run", blocked)
