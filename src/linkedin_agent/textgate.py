@@ -65,6 +65,8 @@ _PLACEHOLDER_PATTERNS = (
 _URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
 _HASHTAG_RE = re.compile(r"(?<!\w)#[\wąćęłńóśźżĄĆĘŁŃÓŚŹŻ]+")
 _DASH_CLAUSE_RE = re.compile(r"(?:\u2014|\u2013| - )")
+# Models the humanizer may name on stderr -> engine label in the gate log.
+_ENGINE_BY_MODEL = {"gemini-4-neon-medium": "gemini", "claude-opus-5-6": "opus"}
 _ENGINE_RE = re.compile(r"^humanizer: engine=(\S+)", re.MULTILINE)
 _NUMBER_RE = re.compile(r"(?<!\w)\d+(?:[.,]\d+)?%?(?!\w)")
 
@@ -138,12 +140,12 @@ def _humanizer_cmd(cfg: Config) -> list[str]:
     return base
 
 
-def _answered_engine(stderr: str | None, configured: str) -> str:
-    """Engine that really wrote the text: the humanizer names it on stderr (last line wins, fallback included)."""
+def _answered_engine(stderr: str | None) -> str | None:
+    """Engine that really wrote the text: the humanizer names it on stderr (last line wins, fallback included).
+
+    None = not named or not an allowed model, the text must not pass."""
     names = _ENGINE_RE.findall(stderr or "")
-    if not names:
-        return configured
-    return "gemini" if names[-1].startswith("gemini") else "opus"
+    return _ENGINE_BY_MODEL.get(names[-1]) if names else None
 
 
 def _append_gate_log(paths: Paths, record: dict[str, Any]) -> None:
@@ -289,6 +291,25 @@ def finalize_draft(
         )
         return GateResult(EXIT_HUMANIZER_ERROR, f"HUMANIZER_ERROR [humanizer] {msg}")
 
+    answered = _answered_engine(res.stderr)
+    if answered is None:
+        err_detail = f"engine not confirmed: {(res.stderr or 'empty stderr').strip()[:300]}"
+        msg = f"humanizer {err_detail} ({draft_path.name})"
+        report_problem(cfg, "humanizer", "Humanizer error (twardy STOP)", msg)
+        _append_gate_log(
+            paths,
+            {
+                "ts": now_iso(),
+                "kind": kind,
+                "draft": str(draft_path),
+                "status": "error",
+                "humanizer_rc": res.returncode,
+                "humanizer_ms": humanizer_ms,
+                "error": err_detail,
+            },
+        )
+        return GateResult(EXIT_HUMANIZER_ERROR, f"HUMANIZER_ERROR [humanizer] {msg}")
+
     human_path = draft_path.with_suffix(".human.txt")
     human_path.write_text(res.stdout.strip() + "\n", encoding="utf-8")
 
@@ -363,7 +384,7 @@ def finalize_draft(
             "draft": str(draft_path),
             "final": str(final_path),
             "sha256": digest,
-            "engine": _answered_engine(res.stderr, cfg.writing.engine),
+            "engine": answered,
             "humanizer_rc": 0,
             "humanizer_ms": humanizer_ms,
             "strip_counts": strip_counts,
@@ -371,6 +392,29 @@ def finalize_draft(
         },
     )
     return GateResult(EXIT_OK, f"FINAL OK {digest}", final_path=final_path, sha256=digest)
+
+
+def _gated_row(paths: Paths, digest: str, kind: str | None) -> dict[str, Any] | None:
+    """Approved gate entry for this text (and kind) written by an allowed engine."""
+    for line in paths.textgate.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if row.get("status") != "ok" or row.get("sha256") != digest:
+            continue
+        if (kind and row.get("kind") != kind) or row.get("engine") not in WRITING_ENGINES:
+            continue
+        return row
+    return None
+
+
+def gated_engine(paths: Paths, digest: str, kind: str) -> str | None:
+    """Engine from the same gate entry that ``verify_gated_file`` accepts."""
+    row = _gated_row(paths, digest, kind)
+    return row["engine"] if row else None
 
 
 def verify_gated_file(
@@ -396,32 +440,8 @@ def verify_gated_file(
     if not paths.textgate.exists():
         return False, "", "UNGATED: no textgate.jsonl entries found (run `bin/li finalize` first)"
 
-    for line in paths.textgate.read_text(encoding="utf-8").splitlines():
-        if not line.strip():
-            continue
-        try:
-            row = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if row.get("status") == "ok" and row.get("sha256") == digest:
-            if expected_kind and row.get("kind") != expected_kind:
-                continue
-            if row.get("engine") not in WRITING_ENGINES:
-                continue
-            return True, digest, "OK"
+    if _gated_row(paths, digest, expected_kind):
+        return True, digest, "OK"
 
     kind_note = f" for kind={expected_kind}" if expected_kind else ""
     return False, "", f"UNGATED: sha256 {digest[:12]}{kind_note} not found in textgate.jsonl (run `bin/li finalize`)"
-
-
-def gated_engine(paths: Paths, digest: str) -> str | None:
-    """Engine recorded by the gate for the text with this SHA-256 (newest approved entry)."""
-    engine = None
-    for line in paths.textgate.read_text(encoding="utf-8").splitlines():
-        try:
-            row = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if row.get("status") == "ok" and row.get("sha256") == digest:
-            engine = row.get("engine")
-    return engine

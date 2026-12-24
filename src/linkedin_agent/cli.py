@@ -160,7 +160,7 @@ def cmd_log(paths: Paths, a: argparse.Namespace) -> int:
         target_tier=tier,
         proof_id=a.proof_id,
         textgate_sha256=sha,
-        engine=gated_engine(paths, sha) if sha else None,
+        engine=gated_engine(paths, sha, a.action) if sha else None,
     )
     store.append(row)
     print("LOGGED", row["action"], "dry" if row["dry"] else "live")

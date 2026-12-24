@@ -85,7 +85,7 @@ DEFAULTS: dict[str, Any] = {
         "humanizer_host": None,
         "strip_bin": "/home/ubuntu/orca/projects/BRAIN/claude/skills/copywriting/scripts/strip-watermarks.py",
         "copywriting_skill": "/home/ubuntu/orca/projects/BRAIN/claude/skills/copywriting/SKILL.md",
-        "humanizer_timeout_s": 900,
+        "humanizer_timeout_s": 1500,
     },
     "schedule": {
         "label_prefix": "com.mkmlabs.linkedin-agent",

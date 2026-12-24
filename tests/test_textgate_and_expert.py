@@ -31,6 +31,9 @@ from linkedin_agent.textgate import (
 REAL_STRIP = Path("/home/ubuntu/orca/projects/BRAIN/claude/skills/copywriting/scripts/strip-watermarks.py")
 
 
+ENGINE_LINE = "humanizer: engine=gemini-4-neon-medium\n"
+
+
 def test_writing_engine_default_and_allowed():
     assert parse_config({}).writing.engine == "gemini"
     assert parse_config({"writing": {"engine": "opus"}}).writing.engine == "opus"
@@ -39,19 +42,39 @@ def test_writing_engine_default_and_allowed():
 
 
 @pytest.mark.parametrize(
-    ("stderr", "configured", "expected"),
+    ("stderr", "expected"),
     [
-        ("humanizer: engine=gemini-4-neon-medium\n", "gemini", "gemini"),
-        ("humanizer: engine=claude-opus-5-6 (fallback, timeout)\n", "gemini", "opus"),
-        ("humanizer: engine=claude-opus-5-6 (fallback, said engine=gemini-x)\n", "gemini", "opus"),
-        ("", "gemini", "gemini"),
-        (None, "opus", "opus"),
+        ("humanizer: engine=gemini-4-neon-medium\n", "gemini"),
+        ("humanizer: engine=claude-opus-5-6 (fallback, timeout)\n", "opus"),
+        ("humanizer: engine=claude-opus-5-6 (fallback, said engine=gemini-x)\n", "opus"),
+        ("humanizer: engine=other-model\n", None),
+        ("", None),
+        (None, None),
     ],
 )
-def test_answered_engine(stderr, configured, expected):
+def test_answered_engine(stderr, expected):
     from linkedin_agent.textgate import _answered_engine
 
-    assert _answered_engine(stderr, configured) == expected
+    assert _answered_engine(stderr) == expected
+
+
+def test_finalize_stops_when_engine_is_not_confirmed(paths, write_config, tmp_path):
+    write_config(writing={"copywriting_skill": str(tmp_path)}, notify={"alert_on_error": False})
+    draft = tmp_path / "c.md"
+    draft.write_text("Na produkcji warto pilnować klucza idempotencji przy retry CRM.\n", encoding="utf-8")
+    run = lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, stdout=kw["input"], stderr="")  # noqa: E731
+    res = finalize_draft(paths, load_config(paths), "comment", draft, run=run)
+    assert res.rc == EXIT_HUMANIZER_ERROR and "engine not confirmed" in res.message
+    assert not draft.with_suffix(".final.txt").exists()
+
+
+def test_gated_engine_uses_the_entry_of_the_same_kind(paths):
+    paths.data.mkdir(parents=True, exist_ok=True)
+    pairs = (("comment", "opus"), ("reply", "gemini"))
+    rows = [{"status": "ok", "sha256": "x", "kind": k, "engine": e} for k, e in pairs]
+    paths.textgate.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    assert gated_engine(paths, "x", "comment") == "opus"
+    assert gated_engine(paths, "x", "reply") == "gemini"
 
 
 def test_strip_sources_drops_metadata():
@@ -90,7 +113,7 @@ def test_finalize_success_with_real_strip_watermarks(paths, write_config, tmp_pa
     assert "\u200b" not in res.final_path.read_text(encoding="utf-8")
     ok, digest, reason = verify_gated_file(paths, str(res.final_path))
     assert ok and digest == res.sha256 and reason == "OK"
-    assert gated_engine(paths, digest) == "opus"  # the engine that answered, not the configured one
+    assert gated_engine(paths, digest, "comment") == "opus"  # the engine that answered, not the configured one
 
 
 @pytest.mark.parametrize(
@@ -165,7 +188,7 @@ def test_broken_strip_check_is_a_gate_failure_not_lint(paths, write_config, tmp_
 
     def run(cmd, **kw):
         out = "" if str(strip) in cmd else draft.read_text()
-        return subprocess.CompletedProcess(cmd, check_rc if "--check" in cmd else 0, stdout=out, stderr="x")
+        return subprocess.CompletedProcess(cmd, check_rc if "--check" in cmd else 0, stdout=out, stderr=ENGINE_LINE)
 
     res = finalize_draft(paths, load_config(paths), "comment", draft, run=run)
     assert (res.rc, seen) == (rc, keys)
@@ -182,7 +205,7 @@ def test_finalize_rejects_unverified_introduced_numbers_unless_in_proof(paths, w
     def fake_run(cmd, **kw):
         if "--engine" in cmd:
             return subprocess.CompletedProcess(
-                cmd, 0, stdout="Na produkcji koszt fallbacku spada o 47% przy dobrym routingu.\n", stderr=""
+                cmd, 0, stdout="Na produkcji koszt fallbacku spada o 47% przy dobrym routingu.\n", stderr=ENGINE_LINE
             )
         return subprocess.run(cmd, **kw)
 
@@ -580,7 +603,7 @@ def test_review_regressions_p1_and_p2(paths, write_config, tmp_path):
 
         def fake_run_ok(cmd, **kw):
             if "--engine" in cmd:
-                return subprocess.CompletedProcess(cmd, 0, stdout=kw["input"] + "\n", stderr="")
+                return subprocess.CompletedProcess(cmd, 0, stdout=kw["input"] + "\n", stderr=ENGINE_LINE)
             return subprocess.run(cmd, **kw)
 
         res_same = finalize_draft(paths, cfg_gate, "post", same_host_post, run=fake_run_ok)
