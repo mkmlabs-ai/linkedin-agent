@@ -43,8 +43,9 @@ The full post text, author name, role, and profile URL read from the feed or
 
 ## Finalization (mandatory)
 
-Never use local `li-human` as the publish gate. Save every comment draft to
-`data/drafts/<ts>-comment-<author-slug>.md` and run:
+Never use local `li-human` as the publish gate. Write a brief per comment and let
+Gemini write the draft (`linkedin-session` section 0b step 2) into
+`data/drafts/<ts>-comment-<author-slug>.md`, then run:
 
 ```bash
 bin/li finalize --kind comment --draft data/drafts/<ts>-comment-<author-slug>.md

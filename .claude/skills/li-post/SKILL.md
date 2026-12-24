@@ -41,7 +41,8 @@ to podcasts, webinars, and B2B collaborations.
 
 ## Finalization (mandatory)
 
-Save the draft to `data/drafts/<YYYY-MM-DD>-post.md` and run:
+Write the brief to `data/drafts/<YYYY-MM-DD>-post.brief.txt`, let Gemini write the draft
+(`linkedin-session` section 0b step 2) into `data/drafts/<YYYY-MM-DD>-post.md` and run:
 
 ```bash
 bin/li finalize --kind post --draft data/drafts/<YYYY-MM-DD>-post.md

@@ -50,12 +50,12 @@
     "headless": true
   },
   "writing": {
-    "engine": "opus",
+    "engine": "gemini",
     "humanizer_bin": "/usr/local/bin/humanizer",
     "humanizer_host": null,
     "strip_bin": "/home/ubuntu/orca/projects/BRAIN/claude/skills/copywriting/scripts/strip-watermarks.py",
     "copywriting_skill": "/home/ubuntu/orca/projects/BRAIN/claude/skills/copywriting/SKILL.md",
-    "humanizer_timeout_s": 600
+    "humanizer_timeout_s": 900
   },
   "schedule": {
     "label_prefix": "com.linkedin-agent",

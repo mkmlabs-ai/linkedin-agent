@@ -34,8 +34,8 @@ slots, and B2B partnerships actually start. Triage strictly by value before writ
 
 ## Mandatory draft + gate
 
-Every written reply MUST be saved to `data/drafts/<ts>-reply-<author-slug>.md`,
-finalized via:
+Every reply MUST be written by Gemini from your brief (`linkedin-session` section 0b
+step 2) into `data/drafts/<ts>-reply-<author-slug>.md`, finalized via:
 
 ```bash
 bin/li finalize --kind reply --draft data/drafts/<ts>-reply-<author-slug>.md

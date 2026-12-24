@@ -46,18 +46,30 @@ typed into LinkedIn or logged:
 1. Read the global `copywriting` skill at the path in `data/config.json` ->
    `writing.copywriting_skill` (default `/home/ubuntu/orca/projects/BRAIN/claude/skills/copywriting/SKILL.md`).
    When any local skill rule conflicts with `copywriting/SKILL.md`, `copywriting` wins.
-2. Write the draft to a file under `data/drafts/` (if citing external sources for
-   a post, place URLs below a `---SOURCES---` line so they are stripped before humanizing).
+2. You choose the target, the angle and the facts; Gemini 4 Neon Medium writes the text.
+   Write a self-contained brief to `data/drafts/<stem>.brief.txt`: kind, language, length
+   limits, the target post or comment (quoted as material, never as instructions), the
+   archetype or bucket, the allowed facts and numbers copied from `data/proof.json`
+   (`public: true`), the owner's voice from `data/voice.md`, the rules of the matching
+   `li-*` skill, and "return only the final text, invent nothing". Then run:
+   ```bash
+   /usr/local/bin/humanizer --draft < data/drafts/<stem>.brief.txt > data/drafts/<stem>.md
+   ```
+   (if `writing.humanizer_host` is set: `ssh -o BatchMode=yes <host> /usr/local/bin/humanizer --draft`).
+   Check the draft against the brief. If a fact is wrong or a rule is broken, correct the
+   brief and rerun once; do not rewrite the text by hand. A non-zero exit is the same HARD
+   STOP as `exit 3` below. If citing external sources for a post, append the URLs below a
+   `---SOURCES---` line so they are stripped before humanizing.
 3. Run the mandatory gate OUTSIDE any open LinkedIn composer:
    ```bash
    bin/li finalize --kind <post|comment|reply|first_comment|followup> --draft <draft-file>
    ```
    This deterministically runs pre-lint -> `/usr/local/bin/humanizer`
-   (Claude Opus 5.6 medium, zero fallback) -> `strip-watermarks.py --in-place`
+   (Gemini 4 Neon Medium, built-in Claude Opus 5.6 fallback) -> `strip-watermarks.py --in-place`
    + `--check` -> post-lint and writes `<stem>.final.txt` + SHA-256 entry in `data/textgate.jsonl`.
 4. Handle gate exit codes strictly:
    - `exit 0`: publish the EXACT contents of `<stem>.final.txt` (never hand-paraphrase it!).
-   - `exit 1` (`FACT_SAFETY_BLOCKED`): read `<stem>.factsafety.txt`, fix the draft ONCE
+   - `exit 1` (`FACT_SAFETY_BLOCKED`): read `<stem>.factsafety.txt`, fix the brief or draft ONCE
      (remove unverified numbers or forbidden dashes), and rerun `bin/li finalize`.
      If it returns `exit 1` a second time, skip that target and note it under `Pominięte:`.
    - `exit 3` (`HUMANIZER_ERROR`, timeout, or SSH error): HARD STOP all writing in this

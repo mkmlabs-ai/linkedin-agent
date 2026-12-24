@@ -38,7 +38,7 @@ from .runner import SessionRunner
 from .settings import ACTIONS, OUTBOUND_TEXT_ACTIONS, SLOTS, ConfigError, Paths, load_config, project_root
 from .state import Store, check_target, make_row, now_iso, read_text, usage
 from .targets import TIERS, target_tier_for_author
-from .textgate import OUTBOUND_KINDS, finalize_draft, verify_gated_file
+from .textgate import OUTBOUND_KINDS, finalize_draft, gated_engine, verify_gated_file
 
 TEMPLATES = {
     "config.example.json": "config.json",
@@ -160,7 +160,7 @@ def cmd_log(paths: Paths, a: argparse.Namespace) -> int:
         target_tier=tier,
         proof_id=a.proof_id,
         textgate_sha256=sha,
-        engine=cfg.writing.engine if a.action in OUTBOUND_TEXT_ACTIONS else None,
+        engine=gated_engine(paths, sha) if sha else None,
     )
     store.append(row)
     print("LOGGED", row["action"], "dry" if row["dry"] else "live")

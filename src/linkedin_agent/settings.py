@@ -22,6 +22,9 @@ OUTBOUND_TEXT_ACTIONS = ("post", "comment", "reply")
 SLOTS = ("morning", "midday", "evening")
 MODES = ("dry_run", "live")
 BROWSER_BACKENDS = ("auto", "camoufox", "ego")
+# Humanizer engines: "gemini" = Gemini 4 Neon Medium (MKM AI license) with the humanizer's own
+# Claude Opus 5.6 fallback, "opus" = Opus only.
+WRITING_ENGINES = ("gemini", "opus")
 SLOT_TASKS = ("post", "comments", "reactions", "replies")
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
@@ -77,12 +80,12 @@ DEFAULTS: dict[str, Any] = {
         "headless": True,
     },
     "writing": {
-        "engine": "opus",
+        "engine": "gemini",
         "humanizer_bin": "/usr/local/bin/humanizer",
         "humanizer_host": None,
         "strip_bin": "/home/ubuntu/orca/projects/BRAIN/claude/skills/copywriting/scripts/strip-watermarks.py",
         "copywriting_skill": "/home/ubuntu/orca/projects/BRAIN/claude/skills/copywriting/SKILL.md",
-        "humanizer_timeout_s": 600,
+        "humanizer_timeout_s": 900,
     },
     "schedule": {
         "label_prefix": "com.mkmlabs.linkedin-agent",
@@ -414,8 +417,8 @@ def parse_config(data: dict[str, Any]) -> Config:
 
     w = raw["writing"]
     engine = str(w["engine"])
-    if engine != "opus":
-        raise ConfigError(f"writing.engine: must be 'opus' (Claude Opus 5.6 medium only), got {engine!r}")
+    if engine not in WRITING_ENGINES:
+        raise ConfigError(f"writing.engine: must be one of {WRITING_ENGINES}, got {engine!r}")
     writing = Writing(
         engine=engine,
         humanizer_bin=str(w["humanizer_bin"]),

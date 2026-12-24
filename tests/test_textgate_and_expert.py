@@ -23,6 +23,7 @@ from linkedin_agent.textgate import (
     EXIT_LINT,
     EXIT_OK,
     finalize_draft,
+    gated_engine,
     strip_sources,
     verify_gated_file,
 )
@@ -30,9 +31,27 @@ from linkedin_agent.textgate import (
 REAL_STRIP = Path("/home/ubuntu/orca/projects/BRAIN/claude/skills/copywriting/scripts/strip-watermarks.py")
 
 
-def test_writing_engine_rejects_non_opus():
+def test_writing_engine_default_and_allowed():
+    assert parse_config({}).writing.engine == "gemini"
+    assert parse_config({"writing": {"engine": "opus"}}).writing.engine == "opus"
     with pytest.raises(ConfigError, match=r"writing\.engine"):
-        parse_config({"writing": {"engine": "gemini"}})
+        parse_config({"writing": {"engine": "gpt"}})
+
+
+@pytest.mark.parametrize(
+    ("stderr", "configured", "expected"),
+    [
+        ("humanizer: engine=gemini-4-neon-medium\n", "gemini", "gemini"),
+        ("humanizer: engine=claude-opus-5-6 (fallback, timeout)\n", "gemini", "opus"),
+        ("humanizer: engine=claude-opus-5-6 (fallback, said engine=gemini-x)\n", "gemini", "opus"),
+        ("", "gemini", "gemini"),
+        (None, "opus", "opus"),
+    ],
+)
+def test_answered_engine(stderr, configured, expected):
+    from linkedin_agent.textgate import _answered_engine
+
+    assert _answered_engine(stderr, configured) == expected
 
 
 def test_strip_sources_drops_metadata():
@@ -45,7 +64,7 @@ def test_finalize_success_with_real_strip_watermarks(paths, write_config, tmp_pa
         pytest.skip("global strip-watermarks.py not present")
     write_config(
         mode="live",
-        writing={"engine": "opus", "strip_bin": str(REAL_STRIP)},
+        writing={"engine": "gemini", "strip_bin": str(REAL_STRIP)},
         notify={"alert_on_error": False},
     )
     cfg = load_config(paths)
@@ -54,12 +73,15 @@ def test_finalize_success_with_real_strip_watermarks(paths, write_config, tmp_pa
         "Na produkcji warto pilnować klucza idempotencji przy retry CRM.\n\n---SOURCES---\nhttps://x.test\n"
     )
 
+    fallback = "humanizer: engine=claude-opus-5-6 (fallback, limit)\n"
+
     def fake_run(cmd, **kw):
         if "--engine" in cmd:
-            assert cmd[cmd.index("--engine") + 1] == "opus"
+            assert cmd[cmd.index("--engine") + 1] == "gemini"
+            assert "--verbose" in cmd
             assert "---SOURCES---" not in kw["input"]
             # Simulate an invisible watermark that real strip-watermarks.py must clean
-            return subprocess.CompletedProcess(cmd, 0, stdout=kw["input"] + "\u200b\n", stderr="")
+            return subprocess.CompletedProcess(cmd, 0, stdout=kw["input"] + "\u200b\n", stderr=fallback)
         return subprocess.run(cmd, **kw)
 
     res = finalize_draft(paths, cfg, "comment", draft, run=fake_run)
@@ -68,6 +90,7 @@ def test_finalize_success_with_real_strip_watermarks(paths, write_config, tmp_pa
     assert "\u200b" not in res.final_path.read_text(encoding="utf-8")
     ok, digest, reason = verify_gated_file(paths, str(res.final_path))
     assert ok and digest == res.sha256 and reason == "OK"
+    assert gated_engine(paths, digest) == "opus"  # the engine that answered, not the configured one
 
 
 @pytest.mark.parametrize(
@@ -589,7 +612,7 @@ def test_runner_agent_and_effort_are_pinned():
             parse_config({"runner": bad})
 
 
-def test_text_finalized_by_retired_engine_is_ungated(tmp_path):
+def test_text_finalized_by_unknown_engine_is_ungated(tmp_path):
     from types import SimpleNamespace
 
     from linkedin_agent.textgate import sha256_text, verify_gated_file
@@ -597,8 +620,9 @@ def test_text_finalized_by_retired_engine_is_ungated(tmp_path):
     f = tmp_path / "t.txt"
     f.write_text("Tekst", encoding="utf-8")
     log = tmp_path / "textgate.jsonl"
-    row = {"status": "ok", "sha256": sha256_text("Tekst"), "kind": "post", "engine": "gemini"}
+    row = {"status": "ok", "sha256": sha256_text("Tekst"), "kind": "post", "engine": "other"}
     log.write_text(json.dumps(row) + "\n", encoding="utf-8")
     assert not verify_gated_file(SimpleNamespace(textgate=log), str(f))[0]
-    log.write_text(json.dumps({**row, "engine": "opus"}) + "\n", encoding="utf-8")
-    assert verify_gated_file(SimpleNamespace(textgate=log), str(f))[0]
+    for engine in ("gemini", "opus"):
+        log.write_text(json.dumps({**row, "engine": engine}) + "\n", encoding="utf-8")
+        assert verify_gated_file(SimpleNamespace(textgate=log), str(f))[0]

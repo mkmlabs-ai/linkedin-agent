@@ -4,9 +4,9 @@ Every outbound text (post, comment, reply, first_comment, dm, connection_note,
 followup) must pass through:
 1. Metadata stripping (``---SOURCES---``) and pre-lint (no placeholders, length,
    hashtag and URL rules).
-2. Global humanizer ``/usr/local/bin/humanizer`` (exclusively
-   Claude Opus 5.6 medium; hard stop on exit 3 / timeout / SSH error
-   with a repair task via alert-to-worker).
+2. Global humanizer ``/usr/local/bin/humanizer`` (Gemini 4 Neon Medium with
+   the tool's own Claude Opus 5.6 medium fallback; hard stop on exit 3 /
+   timeout / SSH error with a repair task via alert-to-worker).
 3. Global ``strip-watermarks.py --in-place`` + ``--check`` (must exit 0) plus
    typographic check (zero em/en-dashes and zero ``" - "`` between clauses).
 4. Post-lint (length, placeholders, and number/claim check against draft +
@@ -31,7 +31,7 @@ from urllib.parse import urlsplit
 
 from .notify import report_problem
 from .proof import load_proof_numbers
-from .settings import Config, Paths
+from .settings import WRITING_ENGINES, Config, Paths
 from .state import now_iso
 
 OUTBOUND_KINDS = ("post", "comment", "reply", "first_comment", "dm", "connection_note", "followup")
@@ -65,6 +65,7 @@ _PLACEHOLDER_PATTERNS = (
 _URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
 _HASHTAG_RE = re.compile(r"(?<!\w)#[\wąćęłńóśźżĄĆĘŁŃÓŚŹŻ]+")
 _DASH_CLAUSE_RE = re.compile(r"(?:\u2014|\u2013| - )")
+_ENGINE_RE = re.compile(r"^humanizer: engine=(\S+)", re.MULTILINE)
 _NUMBER_RE = re.compile(r"(?<!\w)\d+(?:[.,]\d+)?%?(?!\w)")
 
 EXIT_OK = 0
@@ -131,10 +132,18 @@ def lint_text(text: str, kind: str, *, check_dashes: bool = False) -> list[str]:
 
 def _humanizer_cmd(cfg: Config) -> list[str]:
     w = cfg.writing
-    base = [w.humanizer_bin, "--engine", w.engine]
+    base = [w.humanizer_bin, "--engine", w.engine, "--verbose"]
     if w.humanizer_host:
         return ["ssh", "-o", "BatchMode=yes", w.humanizer_host, *base]
     return base
+
+
+def _answered_engine(stderr: str | None, configured: str) -> str:
+    """Engine that really wrote the text: the humanizer names it on stderr (last line wins, fallback included)."""
+    names = _ENGINE_RE.findall(stderr or "")
+    if not names:
+        return configured
+    return "gemini" if names[-1].startswith("gemini") else "opus"
 
 
 def _append_gate_log(paths: Paths, record: dict[str, Any]) -> None:
@@ -207,7 +216,7 @@ def finalize_draft(
     if pre_errors:
         return GateResult(EXIT_LINT, "LINT pre-check failed: " + "; ".join(pre_errors))
 
-    # 1. Humanizer (exclusively Claude Opus 5.6 medium)
+    # 1. Humanizer (Gemini 4 Neon Medium, built-in Claude Opus 5.6 medium fallback)
     t0 = time.monotonic()
     cmd = _humanizer_cmd(cfg)
     try:
@@ -354,7 +363,7 @@ def finalize_draft(
             "draft": str(draft_path),
             "final": str(final_path),
             "sha256": digest,
-            "engine": cfg.writing.engine,
+            "engine": _answered_engine(res.stderr, cfg.writing.engine),
             "humanizer_rc": 0,
             "humanizer_ms": humanizer_ms,
             "strip_counts": strip_counts,
@@ -369,11 +378,9 @@ def verify_gated_file(
     text_file: str | None,
     *,
     expected_kind: str | None = None,
-    expected_engine: str = "opus",
 ) -> tuple[bool, str, str]:
     """Verify ``text_file`` matches an approved ``status=ok`` entry in ``data/textgate.jsonl``
-    with matching ``kind`` (when ``expected_kind`` is specified),
-    produced by ``expected_engine`` (texts finalized by the retired Gemini engine must be finalized again).
+    with matching ``kind`` (when ``expected_kind`` is specified), produced by one of ``WRITING_ENGINES``.
 
     Returns ``(ok, sha256_or_empty, reason)``.
     """
@@ -399,9 +406,22 @@ def verify_gated_file(
         if row.get("status") == "ok" and row.get("sha256") == digest:
             if expected_kind and row.get("kind") != expected_kind:
                 continue
-            if row.get("engine") != expected_engine:
+            if row.get("engine") not in WRITING_ENGINES:
                 continue
             return True, digest, "OK"
 
     kind_note = f" for kind={expected_kind}" if expected_kind else ""
     return False, "", f"UNGATED: sha256 {digest[:12]}{kind_note} not found in textgate.jsonl (run `bin/li finalize`)"
+
+
+def gated_engine(paths: Paths, digest: str) -> str | None:
+    """Engine recorded by the gate for the text with this SHA-256 (newest approved entry)."""
+    engine = None
+    for line in paths.textgate.read_text(encoding="utf-8").splitlines():
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if row.get("status") == "ok" and row.get("sha256") == digest:
+            engine = row.get("engine")
+    return engine
